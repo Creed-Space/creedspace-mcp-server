@@ -15,7 +15,7 @@
 # NOTE: this Dockerfile lives in the public mirror. Sync any changes into the
 # monorepo's creedspace-mcp-server/Dockerfile or the next sync-to-public.sh run
 # will revert them. See _contprompts/creedspace_mcp_publishing.
-FROM node:20-slim AS build
+FROM node:22.23.4-slim@sha256:de170b39439eb0e5a3444ad7d60b015614a381e10fecae2e30ec9e735122f38d AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
@@ -23,7 +23,7 @@ COPY tsconfig.json ./
 COPY src ./src
 RUN npm run build && npm prune --omit=dev
 
-FROM node:20-slim
+FROM node:22.23.4-slim@sha256:de170b39439eb0e5a3444ad7d60b015614a381e10fecae2e30ec9e735122f38d
 WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist

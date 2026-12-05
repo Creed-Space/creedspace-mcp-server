@@ -8,7 +8,7 @@
 import express, { Application, Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'crypto';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 
@@ -50,6 +50,12 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
  */
 function isLoopbackHost(host: string | undefined): boolean {
   return LOOPBACK_HOSTS.has((host ?? '').trim().toLowerCase());
+}
+
+function credentialsMatch(actual: string, expected: string): boolean {
+  const actualDigest = createHash('sha256').update(actual).digest();
+  const expectedDigest = createHash('sha256').update(expected).digest();
+  return timingSafeEqual(actualDigest, expectedDigest);
 }
 
 export async function startHttpTransport(
@@ -124,6 +130,7 @@ export async function startHttpTransport(
 
   // Bearer token authentication middleware
   if (config.apiKey) {
+    const expectedApiKey = config.apiKey;
     app.use((req: Request, res: Response, next: NextFunction) => {
       // Skip auth for OPTIONS requests (CORS preflight)
       if (req.method === 'OPTIONS') {
@@ -137,7 +144,7 @@ export async function startHttpTransport(
       }
 
       const token = authHeader.slice(7);
-      if (token !== config.apiKey) {
+      if (!credentialsMatch(token, expectedApiKey)) {
         res.status(403).json({ error: 'Invalid API key' });
         return;
       }

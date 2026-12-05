@@ -15,14 +15,19 @@ function redactSecretKeys(value: unknown): LoggableConfig {
   for (const [key, nestedValue] of Object.entries(value as LoggableConfig)) {
     if (isSecretKey(key)) {
       redacted[key] = nestedValue ? REDACTED : nestedValue;
-    } else if (nestedValue && typeof nestedValue === 'object' && !Array.isArray(nestedValue)) {
-      redacted[key] = redactSecretKeys(nestedValue);
     } else {
-      redacted[key] = nestedValue;
+      redacted[key] = redactNestedValue(nestedValue);
     }
   }
 
   return redacted;
+}
+
+function redactNestedValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(redactNestedValue);
+  }
+  return value && typeof value === 'object' ? redactSecretKeys(value) : value;
 }
 
 function isSecretKey(key: string): boolean {

@@ -1,0 +1,13 @@
+# Keep the build context limited to the Dockerfile's source inputs.
+# Working if required COPY inputs remain present and local secrets/Git/builds are excluded.
+**
+!Dockerfile
+!.dockerignore
+!package.json
+!package-lock.json
+!tsconfig.json
+!src/
+!src/**
+**/.env
+**/.env.*
+**/*.env

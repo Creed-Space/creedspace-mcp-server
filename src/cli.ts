@@ -45,6 +45,20 @@ function mergeHttpConfig(
   return merged;
 }
 
+function unsignedInteger(value: string, name: string, maximum = Number.MAX_SAFE_INTEGER): number {
+  const parsed = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(parsed) || parsed > maximum) {
+    throw new Error(`${name} must be a non-negative decimal integer no greater than ${maximum}`);
+  }
+  return parsed;
+}
+
+function environmentBoolean(value: string, name: string): boolean {
+  if (value === 'true' || value === '1') return true;
+  if (value === 'false' || value === '0') return false;
+  throw new Error(`${name} must be true, false, 1 or 0`);
+}
+
 program
   .name('creedspace-mcp')
   .description('Universal MCP server for Creed Space - AI safety guardrails in 10 seconds')
@@ -138,22 +152,41 @@ program
       }
     }
 
+    const cliSource = (name: string): boolean => program.getOptionValueSource(name) === 'cli';
     const envConfig: ConfigWithPartialHttp = {};
     if (process.env.CREEDSPACE_API_URL) envConfig.apiUrl = process.env.CREEDSPACE_API_URL;
     if (process.env.CREEDSPACE_API_KEY) envConfig.apiKey = process.env.CREEDSPACE_API_KEY;
+    if (process.env.CREEDSPACE_DEFAULT_PERSONA)
+      envConfig.persona = process.env.CREEDSPACE_DEFAULT_PERSONA;
+    if (process.env.CREEDSPACE_CACHE_TTL !== undefined && !cliSource('cacheTtl')) {
+      envConfig.cacheTtl = unsignedInteger(
+        process.env.CREEDSPACE_CACHE_TTL,
+        'CREEDSPACE_CACHE_TTL'
+      );
+    }
+    if (process.env.CREEDSPACE_OFFLINE_MODE !== undefined && !cliSource('offline')) {
+      envConfig.offlineMode = environmentBoolean(
+        process.env.CREEDSPACE_OFFLINE_MODE,
+        'CREEDSPACE_OFFLINE_MODE'
+      );
+    }
     if (process.env.CREEDSPACE_TRANSPORT) {
       envConfig.transport = process.env.CREEDSPACE_TRANSPORT as 'stdio' | 'http';
     }
-    if (process.env.CREEDSPACE_PORT || process.env.CREEDSPACE_HOST) {
+    if (process.env.CREEDSPACE_PORT !== undefined || process.env.CREEDSPACE_HOST) {
       envConfig.http = {
-        ...(process.env.CREEDSPACE_PORT ? { port: parseInt(process.env.CREEDSPACE_PORT) } : {}),
+        ...(process.env.CREEDSPACE_PORT !== undefined && !cliSource('port')
+          ? { port: unsignedInteger(process.env.CREEDSPACE_PORT, 'CREEDSPACE_PORT', 65535) }
+          : {}),
         ...(process.env.CREEDSPACE_HOST ? { host: process.env.CREEDSPACE_HOST } : {}),
       };
     }
     if (process.env.CREEDSPACE_CORS_ORIGINS) {
       envConfig.http = {
         ...envConfig.http,
-        corsOrigins: process.env.CREEDSPACE_CORS_ORIGINS.split(',').map((origin) => origin.trim()).filter(Boolean),
+        corsOrigins: process.env.CREEDSPACE_CORS_ORIGINS.split(',')
+          .map((origin) => origin.trim())
+          .filter(Boolean),
       };
     }
     config = {
@@ -162,16 +195,15 @@ program
       http: mergeHttpConfig(config.http, envConfig.http),
     };
 
-    const cliSource = (name: string): boolean => program.getOptionValueSource(name) === 'cli';
     const httpConfig = mergeHttpConfig(config.http);
     if (cliSource('persona')) config.persona = options.persona;
     if (cliSource('url')) config.apiUrl = options.url;
     if (cliSource('apiKey')) config.apiKey = options.apiKey;
     if (cliSource('cache')) config.cacheEnabled = options.cache;
-    if (cliSource('cacheTtl')) config.cacheTtl = parseInt(options.cacheTtl);
+    if (cliSource('cacheTtl')) config.cacheTtl = unsignedInteger(options.cacheTtl, '--cache-ttl');
     if (cliSource('offline')) config.offlineMode = options.offline;
     if (cliSource('transport')) config.transport = options.transport as 'stdio' | 'http';
-    if (cliSource('port')) httpConfig.port = parseInt(options.port);
+    if (cliSource('port')) httpConfig.port = unsignedInteger(options.port, '--port', 65535);
     if (cliSource('host')) httpConfig.host = options.host;
     if (cliSource('cors')) httpConfig.cors = options.cors;
     if (cliSource('corsOrigin')) httpConfig.corsOrigins = options.corsOrigin;
@@ -186,6 +218,22 @@ program
     }
 
     try {
+      if (
+        typeof config.cacheTtl !== 'number' ||
+        !Number.isFinite(config.cacheTtl) ||
+        config.cacheTtl < 0
+      ) {
+        throw new Error('cacheTtl must be a finite non-negative number');
+      }
+      if (!Number.isInteger(httpConfig.port) || httpConfig.port < 0 || httpConfig.port > 65535) {
+        throw new Error('HTTP port must be an integer between 0 and 65535');
+      }
+      if (
+        typeof config.cacheEnabled !== 'boolean' ||
+        (config.offlineMode !== undefined && typeof config.offlineMode !== 'boolean')
+      ) {
+        throw new Error('cacheEnabled and offlineMode must be booleans');
+      }
       const server = new CreedSpaceMCPServer(config);
       await server.start();
     } catch (error) {

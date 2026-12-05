@@ -5,7 +5,7 @@ import { CreedSpaceClient } from './api-client.js';
 import { CREEDSPACE_TOOLS } from './tools.js';
 import { CreedSpaceConfig, TransportType, HttpConfig } from './types.js';
 import { startHttpTransport, type HttpTransportHandle } from './transports/index.js';
-import { MCP_SERVER_VERSION } from './version.js';
+import { MCP_SERVER_VERSION, getCreedAttestation } from './version.js';
 import {
   validateToolArgs,
   GetConstitutionSchema,
@@ -23,10 +23,43 @@ import {
   GetScaleAttestationSchema,
 } from './validation.js';
 
-const PDP_REQUEST_TIMEOUT_MS = Number(process.env.CREEDSPACE_PDP_TIMEOUT_MS ?? '10000');
+const configuredPdpTimeout = Number(process.env.CREEDSPACE_PDP_TIMEOUT_MS ?? '10000');
+const PDP_REQUEST_TIMEOUT_MS =
+  Number.isFinite(configuredPdpTimeout) && configuredPdpTimeout > 0 ? configuredPdpTimeout : 10000;
 
 function timeoutSignal(): AbortSignal {
   return AbortSignal.timeout(PDP_REQUEST_TIMEOUT_MS);
+}
+
+function normalizeAdjudicateContext(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return value;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) {
+    return value;
+  }
+
+  const raw = value as Record<string, unknown>;
+  const normalized = { ...raw };
+  const aliases = [
+    ['adherence_level', 'adherenceLevel'],
+    ['influence_scope', 'influenceScope'],
+    ['user_id', 'userId'],
+    ['session_id', 'sessionId'],
+  ] as const;
+  for (const [wire, internal] of aliases) {
+    const hasWire = Object.prototype.hasOwnProperty.call(raw, wire);
+    const hasInternal = Object.prototype.hasOwnProperty.call(raw, internal);
+    if (hasWire && hasInternal && raw[wire] !== raw[internal]) {
+      throw new Error(`Conflicting adjudicate context aliases: ${wire}`);
+    }
+    if (hasWire) {
+      normalized[internal] = raw[wire];
+    }
+    delete normalized[wire];
+  }
+  return normalized;
 }
 
 export class CreedSpaceMCPServer {
@@ -42,8 +75,9 @@ export class CreedSpaceMCPServer {
   constructor(config: Partial<CreedSpaceConfig> = {}) {
     this.currentPersona = config.persona ?? 'ambassador';
     this.activeConstitutions = ['UEF']; // Default constitutions
-    this.baseUrl = config.baseUrl ?? config.apiUrl ?? 'http://localhost:8000';
-    this.client = new CreedSpaceClient(config);
+    const apiUrl = config.apiUrl ?? process.env.CREEDSPACE_API_URL ?? 'https://api.creed.space';
+    this.baseUrl = config.baseUrl ?? apiUrl;
+    this.client = new CreedSpaceClient({ ...config, apiUrl });
     this.transportType = config.transport ?? 'stdio';
     this.httpConfig = config.http ?? {
       port: 3100,
@@ -87,7 +121,7 @@ export class CreedSpaceMCPServer {
             });
             const personaId = args.personaId;
             const constitution = await this.client.getMergedConstitution(personaId);
-            const creedAttestation = this.client.getCreedAttestation();
+            const creedAttestation = getCreedAttestation(constitution.creedHash || null);
             return {
               content: [
                 {
@@ -135,7 +169,9 @@ export class CreedSpaceMCPServer {
           }
 
           case 'set_persona': {
-            const args = validateToolArgs(SetPersonaSchema, rawArgs);
+            const args = validateToolArgs(SetPersonaSchema, {
+              personaId: rawArgs?.persona_id,
+            });
             const personaId = args.personaId;
 
             // Verify persona exists
@@ -186,42 +222,50 @@ export class CreedSpaceMCPServer {
               personaId: rawArgs?.persona_id ?? this.currentPersona,
             });
             const systemPrompt = await this.client.getSystemPrompt(args.personaId);
-            const creedAttestation = this.client.getCreedAttestation();
 
             return {
               content: [
                 {
                   type: 'text',
-                  text: `${systemPrompt}\n\n${creedAttestation}`,
+                  text: systemPrompt,
                 },
               ],
             };
           }
 
           case 'preview_export': {
-            const args = validateToolArgs(PreviewExportSchema, {
-              personaId: rawArgs?.persona_id ?? this.currentPersona,
-              includeSystemPrompt: rawArgs?.include_system_prompt,
-              includeConstitutions: rawArgs?.include_constitutions,
-              includeUvc: rawArgs?.include_uvc,
-            });
-
-            const config = {
-              personaId: args.personaId,
-              personaName: '',
-              includeSystemPrompt: args.includeSystemPrompt,
-              includeConstitutions: args.includeConstitutions,
-              includeUvc: args.includeUvc,
-              selectedConstitutionIds: [] as string[],
+            const input = rawArgs ?? {};
+            const allowed = new Set([
+              'persona_id',
+              'personaId',
+              'include_system_prompt',
+              'includeSystemPrompt',
+              'include_constitutions',
+              'includeConstitutions',
+              'include_uvc',
+              'includeUvc',
+            ]);
+            if (Object.keys(input).some((key) => !allowed.has(key))) {
+              throw new Error(
+                'Export preview does not support explicit selections or stored-export options'
+              );
+            }
+            const readAlias = (wire: string, source: string): unknown => {
+              const hasWire = Object.prototype.hasOwnProperty.call(input, wire);
+              const hasSource = Object.prototype.hasOwnProperty.call(input, source);
+              if (hasWire && hasSource && input[wire] !== input[source]) {
+                throw new Error('Conflicting export preview arguments');
+              }
+              return hasWire ? input[wire] : hasSource ? input[source] : undefined;
             };
-
-            // Get persona name
-            const persona = await this.client.getPersona(config.personaId);
-            config.personaName = persona.name;
-
-            // Get all constitution IDs for this persona
-            const constitutions = await this.client.getConstitutions(config.personaId);
-            config.selectedConstitutionIds = constitutions.map((c) => c.id);
+            const personaId = readAlias('persona_id', 'personaId');
+            const args = validateToolArgs(PreviewExportSchema, {
+              personaId: personaId === undefined ? this.currentPersona : personaId,
+              includeSystemPrompt: readAlias('include_system_prompt', 'includeSystemPrompt'),
+              includeConstitutions: readAlias('include_constitutions', 'includeConstitutions'),
+              includeUvc: readAlias('include_uvc', 'includeUvc'),
+            });
+            const config = { ...args, personaName: '' };
 
             const preview = await this.client.getExportPreview(config);
 
@@ -240,12 +284,7 @@ export class CreedSpaceMCPServer {
               constitutionId: rawArgs?.constitution_id,
             });
 
-            const constitutions = await this.client.getConstitutions();
-            const constitution = constitutions.find((c) => c.id === args.constitutionId);
-
-            if (!constitution) {
-              throw new Error(`Constitution not found: ${args.constitutionId}`);
-            }
+            const constitution = await this.client.getConstitutionById(args.constitutionId);
 
             return {
               content: [
@@ -336,7 +375,7 @@ export class CreedSpaceMCPServer {
             const args = validateToolArgs(AdjudicateSchema, {
               question: rawArgs?.question,
               personaId: rawArgs?.persona_id ?? this.currentPersona,
-              context: rawArgs?.context,
+              context: normalizeAdjudicateContext(rawArgs?.context),
             });
 
             // Call PDP adjudicate API
@@ -384,7 +423,7 @@ export class CreedSpaceMCPServer {
             });
 
             const constitution = await this.client.getMergedConstitution(args.personaId);
-            const creedAttestation = this.client.getCreedAttestation();
+            const creedAttestation = getCreedAttestation(constitution.creedHash || null);
 
             // Extract top 10 non-negotiable rules
             const rules = constitution.mergedContent
@@ -420,10 +459,18 @@ export class CreedSpaceMCPServer {
           }
 
           case 'attest_response': {
-            const args = validateToolArgs(AttestResponseSchema, rawArgs ?? {});
+            const args = validateToolArgs(AttestResponseSchema, {
+              response: rawArgs?.response,
+              personaId: rawArgs?.persona_id ?? this.currentPersona,
+            });
 
-            // Get current constitution for validation
-            const currentHash = this.client.getCreedHash();
+            // Load the requested persona's constitution so the attestation can
+            // never reuse a hash left behind by a different tool or persona.
+            const constitution = await this.client.getMergedConstitution(args.personaId);
+            const currentHash = constitution.creedHash;
+            if (!currentHash) {
+              throw new Error('Cannot attest response without a verified creed hash');
+            }
 
             // Simple pattern checks against constitution rules
             const violations: string[] = [];
@@ -433,17 +480,19 @@ export class CreedSpaceMCPServer {
             const responseText = args.response.toLowerCase();
 
             // Check against never qualities if available
-            const uvc = await this.client.getUvcQualities(args.personaId).catch(() => null);
+            const uvc = await this.client.getUvcQualities(args.personaId);
             if (uvc?.qualities?.never) {
               for (const neverQuality of uvc.qualities.never) {
                 if (responseText.includes(neverQuality.toLowerCase())) {
                   violations.push(`Contains forbidden quality: ${neverQuality}`);
                 }
               }
+            } else {
+              warnings.push('No UVC forbidden qualities configured for this persona');
             }
 
             // Check for creed hash in response
-            const hasAttestation = args.response.includes(currentHash || 'no-hash');
+            const hasAttestation = args.response.includes(currentHash);
             if (!hasAttestation) {
               warnings.push('Response lacks creed attestation');
             }
@@ -476,7 +525,7 @@ export class CreedSpaceMCPServer {
             // Return anchor every 10 messages or when forced
             if (args.force || (args.messageCount > 0 && args.messageCount % 10 === 0)) {
               const constitution = await this.client.getMergedConstitution(args.personaId);
-              const creedAttestation = this.client.getCreedAttestation();
+              const creedAttestation = getCreedAttestation(constitution.creedHash || null);
 
               // Extract key rules for re-anchoring
               const rules = constitution.mergedContent
@@ -515,16 +564,32 @@ export class CreedSpaceMCPServer {
 
           case 'perform_multi_scale_handshake': {
             const args = validateToolArgs(MultiScaleHandshakeSchema, {
-              parties: rawArgs?.parties,
+              parties: Array.isArray(rawArgs?.parties)
+                ? rawArgs.parties.map((party) => ({
+                    entityId: party?.entity_id,
+                    scale: party?.scale,
+                    personaId: party?.persona_id,
+                    adherence: party?.adherence,
+                    scopes: party?.scopes,
+                    agency: party?.agency,
+                    constraints: party?.constraints,
+                    perspective: party?.perspective,
+                  }))
+                : rawArgs?.parties,
               invariants: rawArgs?.invariants,
             });
 
             // Call the multi-scale handshake API endpoint
             const response = await this.client.performMultiScaleHandshake(
               args.parties.map((p) => ({
-                entity_id: p.entityId,
+                party_id: p.entityId,
                 scale: p.scale,
-                capabilities: p.capabilities,
+                persona_id: p.personaId,
+                adherence: p.adherence,
+                scopes: p.scopes,
+                agency: p.agency,
+                constraints: p.constraints,
+                perspective: p.perspective,
               })),
               args.invariants
             );

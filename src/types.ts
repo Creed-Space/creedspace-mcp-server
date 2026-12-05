@@ -31,10 +31,15 @@ export interface MergedConstitution {
 export interface ExportConfig {
   personaId: string;
   personaName: string;
+  /** @deprecated Only true (no section exclusion) is accepted by persona preview. */
   includeSystemPrompt: boolean;
+  /** @deprecated Only true is accepted; the backend controls preview structure. */
   includeConstitutions: boolean;
+  /** @deprecated Only true is accepted; the backend controls preview structure. */
   includeUvc: boolean;
-  selectedConstitutionIds: string[];
+  /** @deprecated Explicit selections are unsupported by the read-only persona preview. */
+  selectedConstitutionIds?: string[];
+  /** @deprecated Stored-export options below are rejected by persona preview. */
   constitutionIds?: string[];
   format?: string;
   includeMetadata?: boolean;
@@ -71,12 +76,7 @@ export interface CreedSpaceConfig {
 // ---------------------------------------------------------------------------
 
 /** Binding verification level for a creed attestation. */
-export type CreedBindingLevel =
-  | 'self_declared'
-  | 'tested'
-  | 'verified'
-  | 'audited'
-  | 'certified';
+export type CreedBindingLevel = 'self_declared' | 'tested' | 'verified' | 'audited' | 'certified';
 
 /** Machine-verifiable proof that an agent operates under a specific creed. */
 export interface VCPCreedAttestation {

@@ -146,7 +146,7 @@ The server provides 16 tools to MCP clients:
 - `get_active_persona` - Get the currently active persona
 - `get_uvc_qualities` - Get desired/disliked/never qualities
 - `get_system_prompt` - Get a complete persona system prompt
-- `preview_export` - Preview the export configuration
+- `preview_export` - Read the backend persona-configuration preview as JSON, without creating a stored export. Explicit selections, section exclusions and stored-export options are unsupported and rejected. Legacy inclusion flags accept only `true`, which requests no exclusion; the backend controls preview structure.
 
 **Runtime guardrails**
 - `adjudicate` - Get a policy decision kernel for a request

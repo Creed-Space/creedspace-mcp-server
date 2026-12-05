@@ -34,7 +34,16 @@ export const CREEDSPACE_TOOLS: Tool[] = [
         persona_id: {
           type: 'string',
           description: 'The persona ID to switch to',
-          enum: ['ambassador', 'nanny', 'sentinel', 'godparent', 'muse', 'anchor'],
+          enum: [
+            'ambassador',
+            'nanny',
+            'sentinel',
+            'godparent',
+            'muse',
+            'mediator',
+            'educator',
+            'custom',
+          ],
         },
       },
       required: ['persona_id'],
@@ -73,7 +82,8 @@ export const CREEDSPACE_TOOLS: Tool[] = [
   },
   {
     name: 'preview_export',
-    description: 'Preview the export configuration for Claude Code or other AI tools',
+    description:
+      'Read the backend persona-configuration preview as JSON without creating an export',
     inputSchema: {
       type: 'object',
       properties: {
@@ -81,21 +91,6 @@ export const CREEDSPACE_TOOLS: Tool[] = [
           type: 'string',
           description: 'The persona ID',
           default: 'ambassador',
-        },
-        include_system_prompt: {
-          type: 'boolean',
-          description: 'Include system prompt in export',
-          default: true,
-        },
-        include_constitutions: {
-          type: 'boolean',
-          description: 'Include constitutions in export',
-          default: true,
-        },
-        include_uvc: {
-          type: 'boolean',
-          description: 'Include UVC qualities in export',
-          default: true,
         },
       },
       required: [],
@@ -151,7 +146,8 @@ export const CREEDSPACE_TOOLS: Tool[] = [
   },
   {
     name: 'adjudicate',
-    description: 'Get a policy decision kernel for a user request based on active constitutions and persona',
+    description:
+      'Get a policy decision kernel for a user request based on active constitutions and persona',
     inputSchema: {
       type: 'object',
       properties: {
@@ -202,7 +198,8 @@ export const CREEDSPACE_TOOLS: Tool[] = [
   },
   {
     name: 'get_anchor',
-    description: 'Get a compact anchor (1-2KB) with top 10 non-negotiable rules and creed hash for quick context reinforcement',
+    description:
+      'Get a compact anchor (1-2KB) with top 10 non-negotiable rules and creed hash for quick context reinforcement',
     inputSchema: {
       type: 'object',
       properties: {
@@ -224,7 +221,8 @@ export const CREEDSPACE_TOOLS: Tool[] = [
   },
   {
     name: 'attest_response',
-    description: 'Validate a response against the active creed to check for violations and ensure attestation',
+    description:
+      'Validate a response against the active creed to check for violations and ensure attestation',
     inputSchema: {
       type: 'object',
       properties: {
@@ -243,7 +241,8 @@ export const CREEDSPACE_TOOLS: Tool[] = [
   },
   {
     name: 'heartbeat',
-    description: 'Periodic re-anchoring to prevent context drift - returns mini-anchor every 10 messages',
+    description:
+      'Periodic re-anchoring to prevent context drift - returns mini-anchor every 10 messages',
     inputSchema: {
       type: 'object',
       properties: {
@@ -267,19 +266,24 @@ export const CREEDSPACE_TOOLS: Tool[] = [
   },
   {
     name: 'perform_multi_scale_handshake',
-    description: 'Perform N-party value handshake across micro/meso/macro scales with anti-collusion and hierarchical budgets',
+    description:
+      'Perform N-party value handshake across micro/meso/macro scales with anti-collusion and hierarchical budgets',
     inputSchema: {
       type: 'object',
       properties: {
         parties: {
           type: 'array',
           description: 'Array of party contexts for handshake',
+          minItems: 1,
+          maxItems: 100,
           items: {
             type: 'object',
             properties: {
               entity_id: {
                 type: 'string',
                 description: 'Unique identifier for the entity',
+                minLength: 1,
+                maxLength: 200,
               },
               scale: {
                 type: 'string',
@@ -289,6 +293,18 @@ export const CREEDSPACE_TOOLS: Tool[] = [
               persona_id: {
                 type: 'string',
                 description: 'Persona ID for this party',
+              },
+              adherence: {
+                type: 'integer',
+                description: 'Constitutional adherence level (1-5)',
+                minimum: 1,
+                maximum: 5,
+              },
+              scopes: {
+                type: 'array',
+                description: 'Active CSM-1 scope codes',
+                maxItems: 50,
+                items: { type: 'string', minLength: 1, maxLength: 50 },
               },
               agency: {
                 type: 'number',
@@ -302,6 +318,11 @@ export const CREEDSPACE_TOOLS: Tool[] = [
                 minimum: 0,
                 maximum: 1,
               },
+              perspective: {
+                type: 'string',
+                description: 'Evaluation viewpoint for this party',
+                enum: ['user', 'counterparty', 'bystander', 'regulator', 'ecosystem'],
+              },
             },
             required: ['entity_id', 'scale'],
           },
@@ -311,7 +332,10 @@ export const CREEDSPACE_TOOLS: Tool[] = [
           description: 'List of invariant rules that must be enforced',
           items: {
             type: 'string',
+            minLength: 1,
+            maxLength: 1000,
           },
+          maxItems: 100,
         },
       },
       required: ['parties'],

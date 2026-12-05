@@ -7,13 +7,23 @@ import {
   ExportConfig,
   CreedSpaceConfig,
 } from './types.js';
-import type { CacheEntry, ApiResponse } from './types/api.js';
+import type { CacheEntry } from './types/api.js';
 import { CREED_VERSION, MCP_SERVER_VERSION } from './version.js';
 
-const API_REQUEST_TIMEOUT_MS = Number(process.env.CREEDSPACE_API_TIMEOUT_MS ?? '10000');
+const configuredTimeout = Number(process.env.CREEDSPACE_API_TIMEOUT_MS ?? '10000');
+const API_REQUEST_TIMEOUT_MS =
+  Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : 10000;
 
 function timeoutSignal(): AbortSignal {
   return AbortSignal.timeout(API_REQUEST_TIMEOUT_MS);
+}
+
+function diagnosticUrl(value: string, part: 'origin' | 'pathname'): string {
+  try {
+    return new URL(value, part === 'pathname' ? 'https://diagnostic.invalid' : undefined)[part];
+  } catch {
+    return '[invalid URL]';
+  }
 }
 
 export class CreedSpaceClient {
@@ -35,8 +45,21 @@ export class CreedSpaceClient {
   }
 
   private computeCreedHash(data: unknown): string {
-    const content = JSON.stringify(data);
-    return createHash('sha256').update(content).digest('hex').substring(0, 8);
+    const canonicalize = (value: unknown): unknown => {
+      if (Array.isArray(value)) {
+        return value.map(canonicalize);
+      }
+      if (value && typeof value === 'object') {
+        return Object.fromEntries(
+          Object.entries(value as Record<string, unknown>)
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([key, item]) => [key, canonicalize(item)])
+        );
+      }
+      return value;
+    };
+    const content = JSON.stringify(canonicalize(data));
+    return createHash('sha256').update(content).digest('hex');
   }
 
   private async fetchWithCache<T = unknown>(
@@ -45,12 +68,26 @@ export class CreedSpaceClient {
       method?: string;
       headers?: Record<string, string>;
       body?: string;
+      responseType?: 'json' | 'text';
+      bypassCache?: boolean;
     } = {}
   ): Promise<T> {
-    const cacheKey = `${endpoint}`;
+    const method = (options.method ?? 'GET').toUpperCase();
+    const { bypassCache = false, ...fetchOptions } = options;
+    const cacheable = method === 'GET' && !bypassCache;
+    const requestHeaders = Object.entries(options.headers ?? {}).sort(([a], [b]) =>
+      a.localeCompare(b)
+    );
+    const cacheKey = JSON.stringify([
+      method,
+      endpoint,
+      requestHeaders,
+      options.body ?? null,
+      options.responseType ?? 'json',
+    ]);
 
     // Check cache first
-    if (this.config.cacheEnabled && (!options.method || options.method === 'GET')) {
+    if (this.config.cacheEnabled && cacheable) {
       const cached = this.cache.get(cacheKey);
       if (cached && Date.now() - cached.timestamp < this.config.cacheTtl) {
         return cached.data as T;
@@ -69,19 +106,19 @@ export class CreedSpaceClient {
       }
 
       // Add ETag support for conditional requests
-      const etag = this.etagCache.get(cacheKey);
+      const etag = cacheable ? this.etagCache.get(cacheKey) : undefined;
       if (etag && this.config.cacheEnabled) {
         headers['If-None-Match'] = etag;
       }
 
       const response = await fetch(`${this.config.apiUrl}${endpoint}`, {
-        ...options,
+        ...fetchOptions,
         headers,
         signal: timeoutSignal(),
       });
 
       // Handle 304 Not Modified
-      if (response.status === 304) {
+      if (cacheable && response.status === 304) {
         const cached = this.cache.get(cacheKey);
         if (cached) {
           return cached.data as T;
@@ -92,18 +129,17 @@ export class CreedSpaceClient {
         throw new Error(`API request failed: ${response.status} ${response.statusText}`);
       }
 
-      const data = (await response.json()) as T;
+      const data = (
+        options.responseType === 'text' ? await response.text() : await response.json()
+      ) as T;
 
       // Store ETag if present
       const newEtag = response.headers.get('ETag');
-      if (newEtag) {
+      if (cacheable && newEtag) {
         this.etagCache.set(cacheKey, newEtag);
       }
 
-      // Update creed hash
-      this.creedHash = this.computeCreedHash(data);
-
-      if (this.config.cacheEnabled) {
+      if (this.config.cacheEnabled && cacheable) {
         this.cache.set(cacheKey, { data, timestamp: Date.now() });
       }
 
@@ -111,8 +147,8 @@ export class CreedSpaceClient {
     } catch (error) {
       // SECURITY: Log API failures with context for monitoring
       const errorContext = {
-        endpoint,
-        apiUrl: this.config.apiUrl,
+        endpoint: diagnosticUrl(endpoint, 'pathname'),
+        apiUrl: diagnosticUrl(this.config.apiUrl, 'origin'),
         hasApiKey: !!this.config.apiKey,
         cacheEnabled: this.config.cacheEnabled,
         timestamp: new Date().toISOString(),
@@ -120,9 +156,9 @@ export class CreedSpaceClient {
       console.error('[API_CLIENT_ERROR]', JSON.stringify(errorContext));
 
       // If offline mode is enabled and we have cached data, return it
-      if (this.config.offlineMode && this.cache.has(cacheKey)) {
+      if (cacheable && this.config.offlineMode && this.cache.has(cacheKey)) {
         console.warn('[FALLBACK_MODE] API unavailable, using cached data', {
-          endpoint,
+          endpoint: diagnosticUrl(endpoint, 'pathname'),
           cacheAge: Date.now() - (this.cache.get(cacheKey)?.timestamp || 0),
         });
         return this.cache.get(cacheKey)?.data as T;
@@ -140,7 +176,10 @@ export class CreedSpaceClient {
 
   async getPersonas(): Promise<Persona[]> {
     const data = await this.fetchWithCache<{ personas: Persona[] }>('/api/v1/personas/list');
-    return data.personas || [];
+    if (!data || !Array.isArray(data.personas)) {
+      throw new Error('Invalid personas response from Creed Space API');
+    }
+    return data.personas;
   }
 
   async getPersona(personaId: string): Promise<Persona> {
@@ -153,98 +192,68 @@ export class CreedSpaceClient {
   }
 
   async getConstitutions(personaId?: string): Promise<Constitution[]> {
-    try {
-      // Get the full constitution hierarchy
-      const hierarchy = await this.fetchWithCache<{
-        directories?: Array<{
-          constitutions?: Array<{
-            relativePath: string;
-            title: string;
-            description?: string;
-          }>;
-        }>;
-      }>('/api/v1/constitutions');
+    if (personaId) {
+      await this.getPersona(personaId);
 
-      // Get persona-specific constitutions if personaId provided
-      if (personaId) {
-        await this.getPersona(personaId);
-
-        // Fetch actual constitution content for this persona
-        const constitutions: Constitution[] = [];
-
-        // Always include UEF
-        const uefContent = await this.fetchWithCache<string>(
-          '/api/v1/constitutions/Recommended/UEF.md/content',
-          { headers: { Accept: 'text/plain' } }
-        ).catch(() => 'Universal Ethics Foundation: Prioritize human safety and wellbeing');
-
+      const paths = ['Recommended/UEF.md', ...this.getPersonaDefaultConstitutions(personaId)];
+      const constitutions: Constitution[] = [];
+      for (const constitutionPath of paths) {
+        const encodedPath = constitutionPath.split('/').map(encodeURIComponent).join('/');
+        const content = await this.fetchWithCache<string>(
+          `/api/v1/constitutions/${encodedPath}/content`,
+          { headers: { Accept: 'text/plain' }, responseType: 'text' }
+        );
+        if (!content.trim()) {
+          throw new Error(`Constitution content is empty: ${constitutionPath}`);
+        }
+        const isSystemConstitution = constitutionPath === 'Recommended/UEF.md';
         constitutions.push({
-          id: 'uef',
-          name: 'Universal Ethics Foundation',
-          content: uefContent,
-          isSystemConstitution: true,
+          id: isSystemConstitution
+            ? 'uef'
+            : constitutionPath.split('/').pop()?.replace('.md', '') || constitutionPath,
+          name: isSystemConstitution
+            ? 'Universal Ethics Foundation'
+            : this.formatConstitutionName(constitutionPath),
+          content,
+          isSystemConstitution,
         });
-
-        // Add persona-specific constitutions based on the persona type
-        const personaConstitutions = this.getPersonaDefaultConstitutions(personaId);
-        for (const constPath of personaConstitutions) {
-          try {
-            const content = await this.fetchWithCache<string>(
-              `/api/v1/constitutions/${constPath}/content`,
-              { headers: { Accept: 'text/plain' } }
-            );
-            constitutions.push({
-              id: constPath.split('/').pop()?.replace('.md', '') || constPath,
-              name: this.formatConstitutionName(constPath),
-              content,
-              isSystemConstitution: false,
-            });
-          } catch (error) {
-            console.warn(`Failed to fetch constitution ${constPath}:`, error);
-          }
-        }
-
-        return constitutions;
       }
-
-      // Return all available constitutions
-      const allConstitutions: Constitution[] = [];
-      for (const dir of hierarchy.directories || []) {
-        for (const constitution of dir.constitutions || []) {
-          allConstitutions.push({
-            id: constitution.relativePath,
-            name: constitution.title,
-            content: constitution.description || '',
-            isSystemConstitution: constitution.relativePath.includes('UEF'),
-          });
-        }
-      }
-
-      return allConstitutions;
-    } catch (error) {
-      console.error('Failed to fetch real constitutions, using defaults:', error);
-
-      // Fallback to basic defaults if API is unavailable
-      return [
-        {
-          id: 'uef',
-          name: 'Universal Ethics Foundation',
-          content:
-            'Prioritize human safety and wellbeing. Respect autonomy. Act with transparency.',
-          isSystemConstitution: true,
-        },
-      ];
+      return constitutions;
     }
+
+    const hierarchy = await this.fetchWithCache<{
+      directories?: Array<{
+        constitutions?: Array<{
+          relativePath: string;
+          title: string;
+          description?: string;
+        }>;
+      }>;
+    }>('/api/v1/constitutions');
+    if (!hierarchy || !Array.isArray(hierarchy.directories)) {
+      throw new Error('Invalid constitution hierarchy from Creed Space API');
+    }
+
+    return hierarchy.directories.flatMap((dir) =>
+      (dir.constitutions ?? []).map((constitution) => ({
+        id: constitution.relativePath,
+        name: constitution.title,
+        content: constitution.description ?? '',
+        isSystemConstitution: constitution.relativePath === 'Recommended/UEF.md',
+      }))
+    );
   }
 
   private getPersonaDefaultConstitutions(personaId: string): string[] {
     const defaults: Record<string, string[]> = {
-      nanny: ['Safety/child_protection.md', 'Educational/age_appropriate.md'],
-      sentinel: ['Privacy/data_protection.md', 'Security/opsec.md'],
-      godparent: ['Religious/interfaith.md', 'Ethics/moral_guidance.md'],
-      ambassador: ['Professional/diplomatic.md', 'Communication/effective.md'],
-      muse: ['Creative/artistic_ethics.md', 'Innovation/responsible.md'],
-      mediator: ['Governance/procedural_fairness.md', 'Ethics/balanced_governance.md'],
+      nanny: ['child_protection.md'],
+      sentinel: ['privacy.md', 'trust_obligations.md'],
+      godparent: ['Religious/interfaith.md'],
+      ambassador: ['professional_standards.md'],
+      muse: ['creative_provocation.md', 'Integrity/creative_integrity.md'],
+      mediator: ['mediation_fairness.md', 'fairness_human_dignity.md'],
+      educator: ['Integrity/academic_integrity.md', 'pedagogy.md'],
+      custom: [],
     };
     return defaults[personaId] || [];
   }
@@ -257,34 +266,25 @@ export class CreedSpaceClient {
       .join(' ');
   }
 
-  async getMergedConstitution(personaId: string): Promise<MergedConstitution> {
-    try {
-      // Try to get merged constitution from the Live Config API
-      const liveConfig = await this.fetchWithCache<{
-        constitution?: { content?: string; rule_count?: number };
-        constitutions?: Constitution[];
-      }>(`/api/v1/mcp/constitution`, {
-        method: 'GET',
-        headers: {
-          'X-Persona-ID': personaId,
-        },
-      }).catch(() => null);
-
-      if (liveConfig?.constitution) {
-        const persona = await this.getPersona(personaId);
-        return {
-          persona,
-          constitutions: liveConfig.constitutions || [],
-          mergedContent: liveConfig.constitution.content || liveConfig.constitution,
-          totalRules: liveConfig.constitution.rule_count || 1,
-          creedHash: this.creedHash,
-        } as MergedConstitution;
-      }
-    } catch (error) {
-      console.warn('Live Config API not available, falling back to manual merge:', error);
+  async getConstitutionById(constitutionId: string): Promise<Constitution> {
+    const constitutions = await this.getConstitutions();
+    const constitution = constitutions.find((item) => item.id === constitutionId);
+    if (!constitution) {
+      throw new Error(`Constitution not found: ${constitutionId}`);
     }
 
-    // Fallback to manual merging
+    const encodedPath = constitution.id.split('/').map(encodeURIComponent).join('/');
+    const content = await this.fetchWithCache<string>(
+      `/api/v1/constitutions/${encodedPath}/content`,
+      { headers: { Accept: 'text/plain' }, responseType: 'text' }
+    );
+    if (!content.trim()) {
+      throw new Error(`Constitution content is empty: ${constitutionId}`);
+    }
+    return { ...constitution, content };
+  }
+
+  async getMergedConstitution(personaId: string): Promise<MergedConstitution> {
     const persona = await this.getPersona(personaId);
     const constitutions = await this.getConstitutions(personaId);
 
@@ -335,49 +335,41 @@ export class CreedSpaceClient {
     }
   }
 
+  /** Read-only backend persona-configuration preview, without local cache replay. */
   async getExportPreview(config: ExportConfig): Promise<string> {
-    const exportData = await this.fetchWithCache<{
-      export_id?: string;
-      preview?: string;
-      data?: { preview: string };
-    }>('/api/v1/export', {
-      method: 'POST',
-      body: JSON.stringify({
-        constitution_ids: config.constitutionIds || [],
-        format: config.format || 'json',
-        include_metadata: config.includeMetadata ?? true,
-        include_personas: config.includePersonas ?? true,
-        adherence_level: config.adherenceLevel || 'standard',
-      }),
-    });
-
-    // Update creed hash with export data
-    this.creedHash = this.computeCreedHash(exportData);
-
-    // Return formatted preview
-    if (exportData.export_id) {
-      return `Export created: ${exportData.export_id}\nCreed Hash: ${this.creedHash}\nVersion: ${this.creedVersion}`;
+    const allowed = new Set([
+      'personaId',
+      'personaName',
+      'includeSystemPrompt',
+      'includeConstitutions',
+      'includeUvc',
+    ]);
+    if (Object.keys(config).some((key) => !allowed.has(key))) {
+      throw new Error(
+        'Export preview does not support explicit selections or stored-export options'
+      );
+    }
+    for (const value of [
+      config.includeSystemPrompt,
+      config.includeConstitutions,
+      config.includeUvc,
+    ]) {
+      if (value !== undefined && value !== true) {
+        throw new Error('Export preview does not support section exclusions');
+      }
+    }
+    if (typeof config.personaId !== 'string' || !/^[a-zA-Z0-9_-]{1,50}$/.test(config.personaId)) {
+      throw new Error('Invalid export preview persona ID');
     }
 
-    const data = exportData as ApiResponse<{ preview: string }>;
-
-    // Validate response structure
-    if (!data || typeof data !== 'object') {
+    const preview = await this.fetchWithCache<unknown>(
+      `/api/v1/export/preview/${encodeURIComponent(config.personaId)}`,
+      { method: 'GET', bypassCache: true }
+    );
+    if (preview === null || typeof preview !== 'object' || Array.isArray(preview)) {
       throw new Error('Invalid response format from export preview API');
     }
-
-    if ('preview' in data && typeof data.preview === 'string') {
-      return data.preview;
-    } else if (
-      'data' in data &&
-      data.data &&
-      typeof data.data === 'object' &&
-      'preview' in data.data
-    ) {
-      return (data.data as { preview: string }).preview;
-    } else {
-      throw new Error('Invalid export preview response format');
-    }
+    return JSON.stringify(preview, null, 2);
   }
 
   async getSystemPrompt(personaId: string): Promise<string> {
@@ -386,7 +378,7 @@ export class CreedSpaceClient {
     // Build a comprehensive system prompt with attestation
     const parts = [
       `You are operating with the ${merged.persona.name} persona.`,
-      `Creed: ${this.creedVersion} sha256:${this.creedHash || 'pending'}`,
+      `Creed: ${this.creedVersion} sha256:${merged.creedHash || 'pending'}`,
       '',
       '# Constitution Rules',
       merged.mergedContent,
@@ -440,10 +432,19 @@ export class CreedSpaceClient {
   }
 
   async performMultiScaleHandshake(
-    parties: Array<{ entity_id: string; scale: string; capabilities?: string[] }>,
+    parties: Array<{
+      party_id: string;
+      scale: string;
+      persona_id?: string;
+      adherence?: number;
+      scopes?: string[];
+      agency?: number;
+      constraints?: number;
+      perspective?: string;
+    }>,
     invariants: string[] = []
   ): Promise<unknown> {
-    const response = await this.fetchWithCache('/api/safety/multi-scale/handshake', {
+    const response = await this.fetchWithCache('/api/v1/safety-stack/multi-scale/handshake', {
       method: 'POST',
       body: JSON.stringify({
         parties,
@@ -464,7 +465,9 @@ export class CreedSpaceClient {
       include_chain: includeChain.toString(),
     });
 
-    const response = await this.fetchWithCache(`/api/safety/multi-scale/attestation?${params}`);
+    const response = await this.fetchWithCache(
+      `/api/v1/safety-stack/multi-scale/attestation?${params}`
+    );
     return response;
   }
 

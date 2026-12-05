@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Changed
+- Exported validation schemas and inferred types now use Zod 4. Wire tool schemas remain unchanged. These exported-type changes are held for a future major release; do not publish them under the current package version. The hold is satisfied only by a new major version and an approved release.
+
 
 ## [1.1.3] - 2026-07-03
 ### Security

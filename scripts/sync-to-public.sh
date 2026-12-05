@@ -51,7 +51,7 @@ rsync -a \
   --exclude '.git/' --exclude 'node_modules/' --exclude 'dist/' \
   --exclude 'coverage/' --exclude '.turbo/' --exclude '*.tsbuildinfo' \
   --exclude 'logs/' --exclude '*.mcpb' --exclude '.DS_Store' \
-  --exclude '.env' --exclude '.env.mcp' \
+  --include '.env.example' --exclude '.env' --exclude '.env.*' --exclude '*.env' \
   "$SERVER_DIR/" "$WORK/"
 
 # Public .gitignore: commit src/, ignore build artefacts + local env.
@@ -64,7 +64,9 @@ coverage/
 *.tsbuildinfo
 # Local env & OS cruft
 .env
-.env.mcp
+.env.*
+*.env
+!.env.example
 .DS_Store
 logs/
 # MCPB bundle artefacts

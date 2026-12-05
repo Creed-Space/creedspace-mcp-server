@@ -258,6 +258,13 @@ describe('MCP Validation Schemas', () => {
       });
       expect(result.response).toBe(longResponse);
     });
+
+    it('should reject response text above the boundary', () => {
+      expect(() => validateToolArgs(AttestResponseSchema, {
+        response: 'a'.repeat(100001),
+        personaId: 'test',
+      })).toThrow('Invalid tool arguments');
+    });
   });
 
   describe('PreviewExportSchema', () => {
@@ -269,17 +276,16 @@ describe('MCP Validation Schemas', () => {
       expect(result.includeUvc).toBe(true);
     });
 
-    it('should accept explicit values', () => {
-      const result = validateToolArgs(PreviewExportSchema, {
-        personaId: 'sentinel',
-        includeSystemPrompt: false,
-        includeConstitutions: false,
-        includeUvc: false,
-      });
-      expect(result.personaId).toBe('sentinel');
-      expect(result.includeSystemPrompt).toBe(false);
-      expect(result.includeConstitutions).toBe(false);
-      expect(result.includeUvc).toBe(false);
+    it.each(['includeSystemPrompt', 'includeConstitutions', 'includeUvc'])(
+      'rejects unsupported %s exclusions', (key) => {
+        expect(() => validateToolArgs(PreviewExportSchema, { [key]: false }))
+          .toThrow('Invalid tool arguments');
+      }
+    );
+
+    it('rejects explicit empty selections instead of treating them as all', () => {
+      expect(() => validateToolArgs(PreviewExportSchema, { selectedConstitutionIds: [] }))
+        .toThrow('Invalid tool arguments');
     });
 
     it('should validate persona ID format', () => {
@@ -496,6 +502,11 @@ describe('MCP Validation Schemas', () => {
       expect(result.personaId).toBe('sentinel');
       expect(result.force).toBe(true);
     });
+
+    it('should reject fractional message counts', () => {
+      expect(() => validateToolArgs(HeartbeatSchema, { messageCount: 1.5 }))
+        .toThrow('Invalid tool arguments');
+    });
   });
 
   describe('MultiScaleHandshakeSchema', () => {
@@ -544,10 +555,10 @@ describe('MCP Validation Schemas', () => {
         parties: [{
           entityId: 'test',
           scale: 'micro',
-          capabilities: ['cap1', 'cap2'],
+          scopes: ['P', 'W'],
         }],
       });
-      expect(result.parties[0].capabilities).toEqual(['cap1', 'cap2']);
+      expect(result.parties[0].scopes).toEqual(['P', 'W']);
     });
 
     it('should accept invariants array', () => {
@@ -564,11 +575,23 @@ describe('MCP Validation Schemas', () => {
       })).toThrow('Invalid tool arguments');
     });
 
+    it('should bound handshake parties and capability sizes', () => {
+      const parties = Array.from({ length: 101 }, (_, index) => ({
+        entityId: `entity-${index}`,
+        scale: 'micro' as const,
+      }));
+      expect(() => validateToolArgs(MultiScaleHandshakeSchema, { parties }))
+        .toThrow('Invalid tool arguments');
+      expect(() => validateToolArgs(MultiScaleHandshakeSchema, {
+        parties: [{ entityId: 'entity', scale: 'micro', scopes: ['x'.repeat(51)] }],
+      })).toThrow('Invalid tool arguments');
+    });
+
     it('should accept multiple parties with mixed scales', () => {
       const result = validateToolArgs(MultiScaleHandshakeSchema, {
         parties: [
-          { entityId: 'user-1', scale: 'micro', capabilities: ['read'] },
-          { entityId: 'team-1', scale: 'meso', capabilities: ['write'] },
+          { entityId: 'user-1', scale: 'micro', scopes: ['F'] },
+          { entityId: 'team-1', scale: 'meso', scopes: ['W'] },
           { entityId: 'org-1', scale: 'macro' },
         ],
         invariants: ['ethical', 'transparent'],
