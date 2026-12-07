@@ -1,0 +1,24 @@
+# Version control and CI
+.git
+.gitignore
+.github
+
+# Dependencies and build outputs (rebuilt cleanly in multi-stage Dockerfile)
+node_modules
+dist
+coverage
+*.tsbuildinfo
+*.mcpb
+.turbo
+
+# Local secrets and environment files
+.env
+.env.*
+!.env.example
+
+# Tests, docs, and local logs
+tests
+logs
+*.log
+npm-debug.log*
+.DS_Store

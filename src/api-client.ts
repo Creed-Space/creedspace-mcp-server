@@ -10,7 +10,12 @@ import {
 import type { CacheEntry, ApiResponse } from './types/api.js';
 import { CREED_VERSION, MCP_SERVER_VERSION } from './version.js';
 
-const API_REQUEST_TIMEOUT_MS = Number(process.env.CREEDSPACE_API_TIMEOUT_MS ?? '10000');
+function parsePositiveTimeout(raw: string | undefined, fallbackMs: number): number {
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallbackMs;
+}
+
+const API_REQUEST_TIMEOUT_MS = parsePositiveTimeout(process.env.CREEDSPACE_API_TIMEOUT_MS, 10000);
 
 function timeoutSignal(): AbortSignal {
   return AbortSignal.timeout(API_REQUEST_TIMEOUT_MS);
@@ -24,8 +29,9 @@ export class CreedSpaceClient {
   private creedVersion: string = CREED_VERSION;
 
   constructor(config: Partial<CreedSpaceConfig> = {}) {
+    const rawApiUrl = config.apiUrl ?? process.env.CREEDSPACE_API_URL ?? 'https://api.creed.space';
     this.config = {
-      apiUrl: config.apiUrl ?? process.env.CREEDSPACE_API_URL ?? 'https://api.creed.space',
+      apiUrl: rawApiUrl.replace(/\/+$/, ''),
       apiKey: config.apiKey ?? process.env.CREEDSPACE_API_KEY,
       persona: config.persona ?? 'ambassador',
       cacheEnabled: config.cacheEnabled ?? true,
@@ -39,6 +45,18 @@ export class CreedSpaceClient {
     return createHash('sha256').update(content).digest('hex').substring(0, 8);
   }
 
+  private buildCacheKey(endpoint: string, headers?: Record<string, string>): string {
+    if (!headers) {
+      return endpoint;
+    }
+    const varyParts = Object.entries(headers)
+      .map(([key, value]) => [key.toLowerCase(), value.trim()] as const)
+      .filter(([key]) => key === 'x-persona-id' || key === 'accept')
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, value]) => `${key}=${value}`);
+    return varyParts.length > 0 ? `${endpoint}|${varyParts.join('&')}` : endpoint;
+  }
+
   private async fetchWithCache<T = unknown>(
     endpoint: string,
     options: {
@@ -47,10 +65,11 @@ export class CreedSpaceClient {
       body?: string;
     } = {}
   ): Promise<T> {
-    const cacheKey = `${endpoint}`;
+    const isGetRequest = !options.method || options.method.toUpperCase() === 'GET';
+    const cacheKey = this.buildCacheKey(endpoint, options.headers);
 
-    // Check cache first
-    if (this.config.cacheEnabled && (!options.method || options.method === 'GET')) {
+    // Check cache first (GET requests only)
+    if (this.config.cacheEnabled && isGetRequest) {
       const cached = this.cache.get(cacheKey);
       if (cached && Date.now() - cached.timestamp < this.config.cacheTtl) {
         return cached.data as T;
@@ -68,10 +87,12 @@ export class CreedSpaceClient {
         headers['X-API-Key'] = this.config.apiKey;
       }
 
-      // Add ETag support for conditional requests
-      const etag = this.etagCache.get(cacheKey);
-      if (etag && this.config.cacheEnabled) {
-        headers['If-None-Match'] = etag;
+      // Add ETag support for conditional GET requests
+      if (isGetRequest && this.config.cacheEnabled) {
+        const etag = this.etagCache.get(cacheKey);
+        if (etag) {
+          headers['If-None-Match'] = etag;
+        }
       }
 
       const response = await fetch(`${this.config.apiUrl}${endpoint}`, {
@@ -81,7 +102,7 @@ export class CreedSpaceClient {
       });
 
       // Handle 304 Not Modified
-      if (response.status === 304) {
+      if (isGetRequest && response.status === 304) {
         const cached = this.cache.get(cacheKey);
         if (cached) {
           return cached.data as T;
@@ -92,20 +113,32 @@ export class CreedSpaceClient {
         throw new Error(`API request failed: ${response.status} ${response.statusText}`);
       }
 
-      const data = (await response.json()) as T;
+      const contentType = response.headers?.get?.('content-type')?.toLowerCase() ?? '';
+      const acceptHeader = (headers['Accept'] ?? headers['accept'] ?? '').toLowerCase();
+      const expectsPlainText =
+        contentType.includes('text/plain') ||
+        contentType.includes('text/markdown') ||
+        (!contentType.includes('application/json') && acceptHeader === 'text/plain');
 
-      // Store ETag if present
-      const newEtag = response.headers.get('ETag');
-      if (newEtag) {
-        this.etagCache.set(cacheKey, newEtag);
+      const data =
+        expectsPlainText && typeof response.text === 'function'
+          ? ((await response.text()) as unknown as T)
+          : ((await response.json()) as T);
+
+      // Store ETag and cached payload for GET requests only
+      if (isGetRequest) {
+        const newEtag = response.headers?.get?.('ETag');
+        if (newEtag) {
+          this.etagCache.set(cacheKey, newEtag);
+        }
+
+        if (this.config.cacheEnabled) {
+          this.cache.set(cacheKey, { data, timestamp: Date.now() });
+        }
       }
 
       // Update creed hash
       this.creedHash = this.computeCreedHash(data);
-
-      if (this.config.cacheEnabled) {
-        this.cache.set(cacheKey, { data, timestamp: Date.now() });
-      }
 
       return data;
     } catch (error) {
@@ -119,8 +152,8 @@ export class CreedSpaceClient {
       };
       console.error('[API_CLIENT_ERROR]', JSON.stringify(errorContext));
 
-      // If offline mode is enabled and we have cached data, return it
-      if (this.config.offlineMode && this.cache.has(cacheKey)) {
+      // If offline mode is enabled and we have cached data for a GET request, return it
+      if (isGetRequest && this.config.offlineMode && this.cache.has(cacheKey)) {
         console.warn('[FALLBACK_MODE] API unavailable, using cached data', {
           endpoint,
           cacheAge: Date.now() - (this.cache.get(cacheKey)?.timestamp || 0),
@@ -336,6 +369,7 @@ export class CreedSpaceClient {
   }
 
   async getExportPreview(config: ExportConfig): Promise<string> {
+    const resolvedConstitutionIds = config.constitutionIds ?? config.selectedConstitutionIds ?? [];
     const exportData = await this.fetchWithCache<{
       export_id?: string;
       preview?: string;
@@ -343,10 +377,14 @@ export class CreedSpaceClient {
     }>('/api/v1/export', {
       method: 'POST',
       body: JSON.stringify({
-        constitution_ids: config.constitutionIds || [],
+        persona_id: config.personaId,
+        constitution_ids: config.includeConstitutions === false ? [] : resolvedConstitutionIds,
         format: config.format || 'json',
         include_metadata: config.includeMetadata ?? true,
         include_personas: config.includePersonas ?? true,
+        include_system_prompt: config.includeSystemPrompt ?? true,
+        include_constitutions: config.includeConstitutions ?? true,
+        include_uvc: config.includeUvc ?? true,
         adherence_level: config.adherenceLevel || 'standard',
       }),
     });
@@ -440,7 +478,14 @@ export class CreedSpaceClient {
   }
 
   async performMultiScaleHandshake(
-    parties: Array<{ entity_id: string; scale: string; capabilities?: string[] }>,
+    parties: Array<{
+      entity_id: string;
+      scale: string;
+      persona_id?: string;
+      agency?: number;
+      constraints?: number;
+      capabilities?: string[];
+    }>,
     invariants: string[] = []
   ): Promise<unknown> {
     const response = await this.fetchWithCache('/api/safety/multi-scale/handshake', {
