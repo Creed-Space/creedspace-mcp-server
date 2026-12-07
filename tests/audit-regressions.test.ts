@@ -36,8 +36,28 @@ describe('Audit Regression Suite', () => {
   let restoreConsoleError: () => void = () => {};
   let restoreConsoleWarn: () => void = () => {};
   const originalFetch = global.fetch;
+  const originalApiUrl = process.env.CREEDSPACE_API_URL;
+  const originalApiKey = process.env.CREEDSPACE_API_KEY;
+
+  type FetchInput = Parameters<typeof fetch>[0];
+  type FetchInit = Parameters<typeof fetch>[1];
+
+  function mockUpstreamFetch(
+    handler: (input: FetchInput, init?: FetchInit) => Promise<Response>
+  ): typeof fetch {
+    return (async (input: FetchInput, init?: FetchInit) => {
+      const u =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (u.startsWith('http://127.0.0.1:') || u.startsWith('http://localhost:')) {
+        return originalFetch(input, init);
+      }
+      return handler(input, init);
+    }) as typeof fetch;
+  }
 
   beforeEach(() => {
+    delete process.env.CREEDSPACE_API_URL;
+    delete process.env.CREEDSPACE_API_KEY;
     const errSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     restoreConsoleError = () => errSpy.mockRestore();
@@ -46,6 +66,16 @@ describe('Audit Regression Suite', () => {
 
   afterEach(async () => {
     global.fetch = originalFetch;
+    if (originalApiUrl === undefined) {
+      delete process.env.CREEDSPACE_API_URL;
+    } else {
+      process.env.CREEDSPACE_API_URL = originalApiUrl;
+    }
+    if (originalApiKey === undefined) {
+      delete process.env.CREEDSPACE_API_KEY;
+    } else {
+      process.env.CREEDSPACE_API_KEY = originalApiKey;
+    }
     if (handle) {
       await handle.close();
       handle = undefined;
@@ -208,8 +238,11 @@ describe('Audit Regression Suite', () => {
     it('isolates cached GET responses by X-Persona-ID header', async () => {
       const fetchMock = jest.fn(async (url: unknown, init?: RequestInit) => {
         const u = String(url);
-        const headers = (init?.headers ?? {}) as Record<string, string>;
-        const personaHeader = headers['X-Persona-ID'];
+        const rawHeaders = init?.headers;
+        const personaHeader =
+          rawHeaders instanceof Headers
+            ? rawHeaders.get('X-Persona-ID')
+            : (rawHeaders as Record<string, string> | undefined)?.['X-Persona-ID'];
         if (u.endsWith('/api/v1/mcp/constitution')) {
           return {
             ok: true,
@@ -230,7 +263,13 @@ describe('Audit Regression Suite', () => {
           headers: new Headers({ 'content-type': 'application/json' }),
           json: async () => ({
             personas: [
-              { id: 'ambassador', name: 'Ambassador', icon: '🤝', description: 'A', isActive: true },
+              {
+                id: 'ambassador',
+                name: 'Ambassador',
+                icon: '🤝',
+                description: 'A',
+                isActive: true,
+              },
               { id: 'nanny', name: 'Nanny', icon: '👶', description: 'N', isActive: true },
             ],
           }),
@@ -374,7 +413,9 @@ describe('Audit Regression Suite', () => {
           json: async () => ({}),
         } as unknown as Response;
       });
-      global.fetch = fetchMock as unknown as typeof fetch;
+      global.fetch = mockUpstreamFetch(
+        fetchMock as unknown as (input: FetchInput, init?: FetchInit) => Promise<Response>
+      );
 
       const port = nextAuditPort++;
       mcpServer = new CreedSpaceMCPServer({
@@ -411,13 +452,16 @@ describe('Audit Regression Suite', () => {
         http: { port: freshPort, host: '127.0.0.1', cors: false, stateless: true },
       });
       // Force getMergedConstitution to fail so creedHash stays null
-      global.fetch = jest.fn(async () => ({
-        ok: false,
-        status: 404,
-        statusText: 'Not Found',
-        headers: new Headers({ 'content-type': 'application/json' }),
-        json: async () => ({}),
-      })) as unknown as typeof fetch;
+      global.fetch = mockUpstreamFetch(
+        async () =>
+          ({
+            ok: false,
+            status: 404,
+            statusText: 'Not Found',
+            headers: new Headers({ 'content-type': 'application/json' }),
+            json: async () => ({}),
+          }) as unknown as Response
+      );
 
       await freshServer.start();
       try {
@@ -447,7 +491,9 @@ describe('Audit Regression Suite', () => {
       }
 
       // 3. perform_multi_scale_handshake preserves persona_id, agency, constraints, and capabilities
-      global.fetch = fetchMock as unknown as typeof fetch;
+      global.fetch = mockUpstreamFetch(
+        fetchMock as unknown as (input: FetchInput, init?: FetchInit) => Promise<Response>
+      );
       const hsRes = await fetch(`http://127.0.0.1:${port}/mcp`, {
         method: 'POST',
         headers: {
