@@ -23,7 +23,12 @@ import {
   GetScaleAttestationSchema,
 } from './validation.js';
 
-const PDP_REQUEST_TIMEOUT_MS = Number(process.env.CREEDSPACE_PDP_TIMEOUT_MS ?? '10000');
+function parsePositiveTimeout(raw: string | undefined, fallbackMs: number): number {
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallbackMs;
+}
+
+const PDP_REQUEST_TIMEOUT_MS = parsePositiveTimeout(process.env.CREEDSPACE_PDP_TIMEOUT_MS, 10000);
 
 function timeoutSignal(): AbortSignal {
   return AbortSignal.timeout(PDP_REQUEST_TIMEOUT_MS);
@@ -78,7 +83,12 @@ export class CreedSpaceMCPServer {
   constructor(config: Partial<CreedSpaceConfig> = {}) {
     this.currentPersona = config.persona ?? 'ambassador';
     this.activeConstitutions = ['UEF']; // Default constitutions
-    this.baseUrl = config.baseUrl ?? config.apiUrl ?? 'http://localhost:8000';
+    const rawBaseUrl =
+      config.baseUrl ??
+      config.apiUrl ??
+      process.env.CREEDSPACE_API_URL ??
+      'https://api.creed.space';
+    this.baseUrl = rawBaseUrl.replace(/\/+$/, '');
     this.client = new CreedSpaceClient(config);
     this.transportType = config.transport ?? 'stdio';
     this.httpConfig = config.http ?? {
@@ -90,7 +100,11 @@ export class CreedSpaceMCPServer {
       cors: false,
     };
 
-    this.server = new Server(
+    this.server = this.createMcpServer();
+  }
+
+  private createMcpServer(): Server {
+    const mcpServer = new Server(
       {
         name: 'creedspace',
         version: MCP_SERVER_VERSION,
@@ -102,17 +116,18 @@ export class CreedSpaceMCPServer {
       }
     );
 
-    this.setupHandlers();
+    this.setupHandlers(mcpServer);
+    return mcpServer;
   }
 
-  private setupHandlers(): void {
+  private setupHandlers(targetServer: Server): void {
     // List available tools
-    this.server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    targetServer.setRequestHandler(ListToolsRequestSchema, async () => ({
       tools: CREEDSPACE_TOOLS,
     }));
 
     // Handle tool calls
-    this.server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    targetServer.setRequestHandler(CallToolRequestSchema, async (request) => {
       const { name, arguments: rawArgs } = request.params;
 
       try {
@@ -301,7 +316,8 @@ export class CreedSpaceMCPServer {
 
           case 'clear_cache': {
             this.client.clearCache();
-            const message = 'Cache cleared successfully. Fresh data will be fetched on next request.';
+            const message =
+              'Cache cleared successfully. Fresh data will be fetched on next request.';
             return textResult(message, { cleared: true, message });
           }
 
@@ -343,7 +359,7 @@ export class CreedSpaceMCPServer {
             });
 
             if (!response.ok) {
-              throw new Error(`PDP adjudicate failed: ${response.statusText}`);
+              throw new Error(`PDP adjudicate failed: ${response.status} ${response.statusText}`);
             }
 
             const kernel = await response.json();
@@ -400,8 +416,14 @@ export class CreedSpaceMCPServer {
               personaId: rawArgs?.persona_id ?? this.currentPersona,
             });
 
-            // Get current constitution for validation
-            const currentHash = this.client.getCreedHash();
+            // Resolve active creed hash (fetching persona constitution lazily when unset)
+            let currentHash = this.client.getCreedHash();
+            if (!currentHash && typeof this.client.getMergedConstitution === 'function') {
+              const merged = await this.client
+                .getMergedConstitution(args.personaId)
+                .catch(() => null);
+              currentHash = merged?.creedHash ?? this.client.getCreedHash() ?? null;
+            }
 
             // Simple pattern checks against constitution rules
             const violations: string[] = [];
@@ -420,8 +442,10 @@ export class CreedSpaceMCPServer {
               }
             }
 
-            // Check for creed hash in response
-            const hasAttestation = args.response.includes(currentHash || 'no-hash');
+            // Check for creed hash in response; never match a fallback placeholder when null
+            const hasAttestation = Boolean(
+              currentHash && currentHash.length > 0 && args.response.includes(currentHash)
+            );
             if (!hasAttestation) {
               warnings.push('Response lacks creed attestation');
             }
@@ -490,6 +514,9 @@ export class CreedSpaceMCPServer {
                     return {
                       entityId: p.entity_id,
                       scale: p.scale,
+                      personaId: p.persona_id,
+                      agency: p.agency,
+                      constraints: p.constraints,
                       capabilities: p.capabilities,
                     };
                   })
@@ -502,7 +529,10 @@ export class CreedSpaceMCPServer {
               args.parties.map((p) => ({
                 entity_id: p.entityId,
                 scale: p.scale,
-                capabilities: p.capabilities,
+                ...(p.personaId !== undefined ? { persona_id: p.personaId } : {}),
+                ...(p.agency !== undefined ? { agency: p.agency } : {}),
+                ...(p.constraints !== undefined ? { constraints: p.constraints } : {}),
+                ...(p.capabilities !== undefined ? { capabilities: p.capabilities } : {}),
               })),
               args.invariants
             );
@@ -567,6 +597,7 @@ export class CreedSpaceMCPServer {
         enableJsonResponse: this.httpConfig.enableJsonResponse ?? true,
         apiKey: this.client.getApiKey(),
         stateless: this.httpConfig.stateless,
+        createServer: () => this.createMcpServer(),
       });
 
       console.error('Creed Space MCP Server started (HTTP transport)');

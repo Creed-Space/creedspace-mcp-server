@@ -138,22 +138,56 @@ program
       }
     }
 
+    const parsePort = (raw: string, sourceLabel: string): number => {
+      const parsed = Number.parseInt(raw, 10);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+        console.error(`Invalid HTTP port from ${sourceLabel}: ${raw}. Must be 1-65535.`);
+        process.exit(1);
+      }
+      return parsed;
+    };
+
+    const parseCacheTtl = (raw: string, sourceLabel: string): number => {
+      const parsed = Number.parseInt(raw, 10);
+      if (!Number.isInteger(parsed) || parsed < 0) {
+        console.error(`Invalid cache TTL from ${sourceLabel}: ${raw}. Must be >= 0.`);
+        process.exit(1);
+      }
+      return parsed;
+    };
+
     const envConfig: ConfigWithPartialHttp = {};
+    if (process.env.CREEDSPACE_DEFAULT_PERSONA) {
+      envConfig.persona = process.env.CREEDSPACE_DEFAULT_PERSONA;
+    }
     if (process.env.CREEDSPACE_API_URL) envConfig.apiUrl = process.env.CREEDSPACE_API_URL;
     if (process.env.CREEDSPACE_API_KEY) envConfig.apiKey = process.env.CREEDSPACE_API_KEY;
+    if (process.env.CREEDSPACE_CACHE_TTL) {
+      envConfig.cacheTtl = parseCacheTtl(process.env.CREEDSPACE_CACHE_TTL, 'CREEDSPACE_CACHE_TTL');
+    }
+    if (process.env.CREEDSPACE_OFFLINE_MODE) {
+      envConfig.offlineMode = process.env.CREEDSPACE_OFFLINE_MODE.toLowerCase() === 'true';
+    }
     if (process.env.CREEDSPACE_TRANSPORT) {
       envConfig.transport = process.env.CREEDSPACE_TRANSPORT as 'stdio' | 'http';
     }
-    if (process.env.CREEDSPACE_PORT || process.env.CREEDSPACE_HOST) {
+    const envPort = process.env.CREEDSPACE_PORT ?? process.env.PORT;
+    if (envPort || process.env.CREEDSPACE_HOST) {
       envConfig.http = {
-        ...(process.env.CREEDSPACE_PORT ? { port: parseInt(process.env.CREEDSPACE_PORT) } : {}),
+        ...(envPort
+          ? {
+              port: parsePort(envPort, process.env.CREEDSPACE_PORT ? 'CREEDSPACE_PORT' : 'PORT'),
+            }
+          : {}),
         ...(process.env.CREEDSPACE_HOST ? { host: process.env.CREEDSPACE_HOST } : {}),
       };
     }
     if (process.env.CREEDSPACE_CORS_ORIGINS) {
       envConfig.http = {
         ...envConfig.http,
-        corsOrigins: process.env.CREEDSPACE_CORS_ORIGINS.split(',').map((origin) => origin.trim()).filter(Boolean),
+        corsOrigins: process.env.CREEDSPACE_CORS_ORIGINS.split(',')
+          .map((origin) => origin.trim())
+          .filter(Boolean),
       };
     }
     config = {
@@ -168,10 +202,10 @@ program
     if (cliSource('url')) config.apiUrl = options.url;
     if (cliSource('apiKey')) config.apiKey = options.apiKey;
     if (cliSource('cache')) config.cacheEnabled = options.cache;
-    if (cliSource('cacheTtl')) config.cacheTtl = parseInt(options.cacheTtl);
+    if (cliSource('cacheTtl')) config.cacheTtl = parseCacheTtl(options.cacheTtl, '--cache-ttl');
     if (cliSource('offline')) config.offlineMode = options.offline;
     if (cliSource('transport')) config.transport = options.transport as 'stdio' | 'http';
-    if (cliSource('port')) httpConfig.port = parseInt(options.port);
+    if (cliSource('port')) httpConfig.port = parsePort(options.port, '--port');
     if (cliSource('host')) httpConfig.host = options.host;
     if (cliSource('cors')) httpConfig.cors = options.cors;
     if (cliSource('corsOrigin')) httpConfig.corsOrigins = options.corsOrigin;

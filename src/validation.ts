@@ -129,6 +129,14 @@ export const MultiScaleHandshakeSchema = z.object({
       z.object({
         entityId: z.string().min(1),
         scale: z.enum(['micro', 'meso', 'macro']),
+        personaId: z
+          .string()
+          .min(1)
+          .max(50)
+          .regex(/^[a-zA-Z0-9_-]+$/)
+          .optional(),
+        agency: z.number().min(0).max(1).optional(),
+        constraints: z.number().min(0).max(1).optional(),
         capabilities: z.array(z.string()).optional(),
       })
     )
@@ -164,7 +172,7 @@ export function validateToolArgs<T extends z.ZodTypeAny>(schema: T, args: unknow
     return schema.parse(args);
   } catch (error) {
     if (error instanceof z.ZodError) {
-      const errors = error.errors.map((e) => `${e.path.join('.')}: ${e.message}`).join(', ');
+      const errors = error.issues.map((e) => `${e.path.join('.')}: ${e.message}`).join(', ');
       throw new Error(`Invalid tool arguments: ${errors}`);
     }
     throw error;

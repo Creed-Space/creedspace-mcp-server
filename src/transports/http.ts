@@ -8,7 +8,7 @@
 import express, { Application, Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'crypto';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 
@@ -20,12 +20,21 @@ export interface HttpTransportConfig {
   enableJsonResponse?: boolean;
   apiKey?: string;
   stateless?: boolean;
+  createServer?: () => Server;
+  maxSessions?: number;
+  sessionIdleTtlMs?: number;
 }
 
 export interface HttpTransportHandle {
   close: () => Promise<void>;
   port: number;
   host: string;
+}
+
+interface SessionEntry {
+  transport: StreamableHTTPServerTransport;
+  mcpServer: Server;
+  lastSeenAt: number;
 }
 
 /**
@@ -52,10 +61,26 @@ function isLoopbackHost(host: string | undefined): boolean {
   return LOOPBACK_HOSTS.has((host ?? '').trim().toLowerCase());
 }
 
+/**
+ * Constant-time API key check over fixed-length SHA-256 digests so comparison
+ * latency does not leak either the expected secret's bytes or its length.
+ */
+function isValidApiKey(provided: string, expected: string): boolean {
+  const providedDigest = createHash('sha256').update(provided, 'utf8').digest();
+  const expectedDigest = createHash('sha256').update(expected, 'utf8').digest();
+  return timingSafeEqual(providedDigest, expectedDigest);
+}
+
 export async function startHttpTransport(
-  server: Server,
+  serverOrFactory: Server | (() => Server),
   config: HttpTransportConfig
 ): Promise<HttpTransportHandle> {
+  const resolveServer = (): Server => {
+    if (config.createServer) {
+      return config.createServer();
+    }
+    return typeof serverOrFactory === 'function' ? serverOrFactory() : serverOrFactory;
+  };
   // SECURITY: The Bearer-auth middleware below is only mounted when an apiKey is
   // configured. Without it, `/mcp` is fully unauthenticated, and CORS does not
   // protect non-browser HTTP clients. Refuse to start an unauthenticated server
@@ -124,6 +149,7 @@ export async function startHttpTransport(
 
   // Bearer token authentication middleware
   if (config.apiKey) {
+    const expectedApiKey = config.apiKey;
     app.use((req: Request, res: Response, next: NextFunction) => {
       // Skip auth for OPTIONS requests (CORS preflight)
       if (req.method === 'OPTIONS') {
@@ -137,7 +163,7 @@ export async function startHttpTransport(
       }
 
       const token = authHeader.slice(7);
-      if (token !== config.apiKey) {
+      if (!isValidApiKey(token, expectedApiKey)) {
         res.status(403).json({ error: 'Invalid API key' });
         return;
       }
@@ -146,8 +172,33 @@ export async function startHttpTransport(
     });
   }
 
-  // Session management for stateful mode
-  const transports = new Map<string, StreamableHTTPServerTransport>();
+  // Bounded session management with idle eviction for stateful mode
+  const parsedMaxSessions = Number.parseInt(process.env.CREEDSPACE_MAX_SESSIONS ?? '', 10);
+  const maxSessions =
+    config.maxSessions ??
+    (Number.isFinite(parsedMaxSessions) && parsedMaxSessions > 0 ? parsedMaxSessions : 1000);
+  const parsedSessionTtl = Number.parseInt(process.env.CREEDSPACE_SESSION_TTL_MS ?? '', 10);
+  const sessionIdleTtlMs =
+    config.sessionIdleTtlMs ??
+    (Number.isFinite(parsedSessionTtl) && parsedSessionTtl > 0 ? parsedSessionTtl : 30 * 60_000);
+
+  const sessions = new Map<string, SessionEntry>();
+
+  const evictExpiredSessions = async (now: number): Promise<void> => {
+    const expiredIds: string[] = [];
+    for (const [sid, entry] of sessions.entries()) {
+      if (now - entry.lastSeenAt > sessionIdleTtlMs) {
+        expiredIds.push(sid);
+      }
+    }
+    for (const sid of expiredIds) {
+      const entry = sessions.get(sid);
+      sessions.delete(sid);
+      if (entry) {
+        await entry.transport.close().catch(() => undefined);
+      }
+    }
+  };
 
   // Health check endpoint
   app.get('/health', (_req: Request, res: Response) => {
@@ -155,7 +206,7 @@ export async function startHttpTransport(
       status: 'ok',
       service: 'creedspace-mcp-server',
       transport: 'http',
-      sessions: transports.size,
+      sessions: sessions.size,
     });
   });
 
@@ -197,45 +248,66 @@ export async function startHttpTransport(
 
       const sessionId = req.headers['mcp-session-id'] as string | undefined;
 
-      // For stateless mode, create a new transport for each request
+      // For stateless mode, bind an isolated Server + transport per request so
+      // overlapping requests never collide on a shared Protocol connection.
       if (config.stateless) {
+        const requestServer = resolveServer();
         const transport = new StreamableHTTPServerTransport({
           sessionIdGenerator: undefined, // Stateless mode
           enableJsonResponse: config.enableJsonResponse ?? true,
         });
 
-        await server.connect(transport);
+        await requestServer.connect(transport);
 
         try {
           await transport.handleRequest(req, res, req.body);
         } finally {
-          await transport.close();
+          await transport.close().catch(() => undefined);
         }
         return;
       }
 
-      // Stateful mode - reuse or create transport per session
+      // Stateful mode - evict idle sessions and reuse or create per-session Server + transport
+      const now = Date.now();
+      await evictExpiredSessions(now);
+
       let transport: StreamableHTTPServerTransport;
 
-      if (sessionId && transports.has(sessionId)) {
+      if (sessionId && sessions.has(sessionId)) {
         // Reuse existing transport
-        transport = transports.get(sessionId)!;
+        const existing = sessions.get(sessionId)!;
+        existing.lastSeenAt = now;
+        transport = existing.transport;
       } else if (!sessionId && isInitializeRequest(req.body)) {
-        // Create new transport for initialization
+        if (sessions.size >= maxSessions) {
+          res.status(503).json({
+            jsonrpc: '2.0',
+            error: { code: -32000, message: 'Too many active MCP sessions; retry shortly' },
+            id: null,
+          });
+          return;
+        }
+
+        // Create an isolated MCP Server + transport for initialization
+        const sessionServer = resolveServer();
         transport = new StreamableHTTPServerTransport({
           sessionIdGenerator: () => randomUUID(),
           enableJsonResponse: config.enableJsonResponse ?? true,
           onsessioninitialized: (sid) => {
-            transports.set(sid, transport);
+            sessions.set(sid, {
+              transport,
+              mcpServer: sessionServer,
+              lastSeenAt: Date.now(),
+            });
             console.error(`[HTTP] Session initialized: ${sid}`);
           },
           onsessionclosed: (sid) => {
-            transports.delete(sid);
+            sessions.delete(sid);
             console.error(`[HTTP] Session closed: ${sid}`);
           },
         });
 
-        await server.connect(transport);
+        await sessionServer.connect(transport);
       } else if (sessionId) {
         // Session not found
         res.status(404).json({ error: 'Session not found' });
@@ -311,11 +383,11 @@ export async function startHttpTransport(
         port: config.port,
         host: config.host,
         close: async () => {
-          // Close all active transports
-          for (const transport of transports.values()) {
-            await transport.close();
+          // Close all active session transports
+          for (const entry of sessions.values()) {
+            await entry.transport.close().catch(() => undefined);
           }
-          transports.clear();
+          sessions.clear();
 
           // Close HTTP server
           return new Promise<void>((resolveClose, rejectClose) => {
