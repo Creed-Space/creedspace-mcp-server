@@ -80,7 +80,17 @@ export const PreviewExportSchema = z
   .strict();
 
 export const GetConstitutionByIdSchema = z.object({
-  constitutionId: z.string().min(1).max(200),
+  constitutionId: z
+    .string()
+    .min(1)
+    .max(200)
+    .refine(
+      (value) =>
+        !value.includes('\\') &&
+        !value.includes('\0') &&
+        value.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..'),
+      'Invalid constitution path'
+    ),
 });
 
 export const SearchConstitutionsSchema = z.object({
@@ -155,6 +165,12 @@ export const GetScaleAttestationSchema = z.object({
   entityId: z.string().min(1).max(200),
   scale: z.enum(['micro', 'meso', 'macro']),
   includeChain: z.boolean().default(false),
+});
+
+export const DecisionGateScreenSchema = z.object({
+  inputText: z.string().min(1).max(100000),
+  vcpContext: z.string().max(50000).optional(),
+  constitutionRules: z.record(z.string().min(1).max(128), z.string().min(1).max(2000)).optional(),
 });
 
 // Tool type validation

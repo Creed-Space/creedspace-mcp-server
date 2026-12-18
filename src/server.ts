@@ -2,6 +2,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { CreedSpaceClient } from './api-client.js';
+import { screenWithDecision2 } from './decision-gate.js';
 import { CREEDSPACE_TOOLS } from './tools.js';
 import { CreedSpaceConfig, TransportType, HttpConfig } from './types.js';
 import { startHttpTransport, type HttpTransportHandle } from './transports/index.js';
@@ -21,6 +22,7 @@ import {
   HeartbeatSchema,
   MultiScaleHandshakeSchema,
   GetScaleAttestationSchema,
+  DecisionGateScreenSchema,
 } from './validation.js';
 
 const configuredPdpTimeout = Number(process.env.CREEDSPACE_PDP_TIMEOUT_MS ?? '10000');
@@ -88,7 +90,16 @@ export class CreedSpaceMCPServer {
       cors: false,
     };
 
-    this.server = new Server(
+    this.server = this.createProtocolServer({
+      stateless: false,
+      syncInstancePersona: true,
+    });
+  }
+
+  public createProtocolServer(
+    options: { stateless?: boolean; initialPersona?: string; syncInstancePersona?: boolean } = {}
+  ): Server {
+    const protocolServer = new Server(
       {
         name: 'creedspace',
         version: MCP_SERVER_VERSION,
@@ -100,24 +111,36 @@ export class CreedSpaceMCPServer {
       }
     );
 
-    this.setupHandlers();
+    const sessionState = {
+      currentPersona: options.initialPersona ?? this.currentPersona,
+      stateless: options.stateless ?? false,
+      syncInstancePersona: options.syncInstancePersona ?? false,
+    };
+
+    this.setupHandlers(protocolServer, sessionState);
+    return protocolServer;
   }
 
-  private setupHandlers(): void {
+  private setupHandlers(
+    protocolServer: Server,
+    sessionState: { currentPersona: string; stateless: boolean; syncInstancePersona: boolean }
+  ): void {
     // List available tools
-    this.server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    protocolServer.setRequestHandler(ListToolsRequestSchema, async () => ({
       tools: CREEDSPACE_TOOLS,
     }));
 
     // Handle tool calls
-    this.server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    protocolServer.setRequestHandler(CallToolRequestSchema, async (request) => {
       const { name, arguments: rawArgs } = request.params;
+      const getCurrentPersona = (): string =>
+        sessionState.syncInstancePersona ? this.currentPersona : sessionState.currentPersona;
 
       try {
         switch (name) {
           case 'get_constitution': {
             const args = validateToolArgs(GetConstitutionSchema, {
-              personaId: rawArgs?.persona_id ?? this.currentPersona,
+              personaId: rawArgs?.persona_id ?? getCurrentPersona(),
             });
             const personaId = args.personaId;
             const constitution = await this.client.getMergedConstitution(personaId);
@@ -151,7 +174,7 @@ export class CreedSpaceMCPServer {
                   type: 'text',
                   text: JSON.stringify(
                     {
-                      current: this.currentPersona,
+                      current: getCurrentPersona(),
                       available: personas.map((p) => ({
                         id: p.id,
                         name: p.name,
@@ -169,6 +192,11 @@ export class CreedSpaceMCPServer {
           }
 
           case 'set_persona': {
+            if (sessionState.stateless) {
+              throw new Error(
+                'set_persona is disabled in stateless HTTP mode; pass persona_id explicitly on each tool call'
+              );
+            }
             const args = validateToolArgs(SetPersonaSchema, {
               personaId: rawArgs?.persona_id,
             });
@@ -176,8 +204,11 @@ export class CreedSpaceMCPServer {
 
             // Verify persona exists
             const persona = await this.client.getPersona(personaId);
-            this.currentPersona = personaId;
-            this.client.setPersona(personaId);
+            sessionState.currentPersona = personaId;
+            if (sessionState.syncInstancePersona) {
+              this.currentPersona = personaId;
+              this.client.setPersona(personaId);
+            }
 
             return {
               content: [
@@ -191,7 +222,7 @@ export class CreedSpaceMCPServer {
 
           case 'get_uvc_qualities': {
             const args = validateToolArgs(GetUvcQualitiesSchema, {
-              personaId: rawArgs?.persona_id ?? this.currentPersona,
+              personaId: rawArgs?.persona_id ?? getCurrentPersona(),
             });
             const personaId = args.personaId;
             const uvc = await this.client.getUvcQualities(personaId);
@@ -219,7 +250,7 @@ export class CreedSpaceMCPServer {
 
           case 'get_system_prompt': {
             const args = validateToolArgs(GetSystemPromptSchema, {
-              personaId: rawArgs?.persona_id ?? this.currentPersona,
+              personaId: rawArgs?.persona_id ?? getCurrentPersona(),
             });
             const systemPrompt = await this.client.getSystemPrompt(args.personaId);
 
@@ -260,7 +291,7 @@ export class CreedSpaceMCPServer {
             };
             const personaId = readAlias('persona_id', 'personaId');
             const args = validateToolArgs(PreviewExportSchema, {
-              personaId: personaId === undefined ? this.currentPersona : personaId,
+              personaId: personaId === undefined ? getCurrentPersona() : personaId,
               includeSystemPrompt: readAlias('include_system_prompt', 'includeSystemPrompt'),
               includeConstitutions: readAlias('include_constitutions', 'includeConstitutions'),
               includeUvc: readAlias('include_uvc', 'includeUvc'),
@@ -339,7 +370,7 @@ export class CreedSpaceMCPServer {
           }
 
           case 'get_active_persona': {
-            const persona = await this.client.getPersona(this.currentPersona);
+            const persona = await this.client.getPersona(getCurrentPersona());
             return {
               content: [
                 {
@@ -360,6 +391,9 @@ export class CreedSpaceMCPServer {
           }
 
           case 'clear_cache': {
+            if (sessionState.stateless) {
+              throw new Error('clear_cache is disabled in stateless HTTP mode');
+            }
             this.client.clearCache();
             return {
               content: [
@@ -374,7 +408,7 @@ export class CreedSpaceMCPServer {
           case 'adjudicate': {
             const args = validateToolArgs(AdjudicateSchema, {
               question: rawArgs?.question,
-              personaId: rawArgs?.persona_id ?? this.currentPersona,
+              personaId: rawArgs?.persona_id ?? getCurrentPersona(),
               context: normalizeAdjudicateContext(rawArgs?.context),
             });
 
@@ -418,7 +452,7 @@ export class CreedSpaceMCPServer {
 
           case 'get_anchor': {
             const args = validateToolArgs(GetAnchorSchema, {
-              personaId: rawArgs?.persona_id ?? this.currentPersona,
+              personaId: rawArgs?.persona_id ?? getCurrentPersona(),
               maxLength: rawArgs?.max_length ?? 1500,
             });
 
@@ -461,7 +495,7 @@ export class CreedSpaceMCPServer {
           case 'attest_response': {
             const args = validateToolArgs(AttestResponseSchema, {
               response: rawArgs?.response,
-              personaId: rawArgs?.persona_id ?? this.currentPersona,
+              personaId: rawArgs?.persona_id ?? getCurrentPersona(),
             });
 
             // Load the requested persona's constitution so the attestation can
@@ -518,7 +552,7 @@ export class CreedSpaceMCPServer {
           case 'heartbeat': {
             const args = validateToolArgs(HeartbeatSchema, {
               messageCount: rawArgs?.message_count,
-              personaId: rawArgs?.persona_id ?? this.currentPersona,
+              personaId: rawArgs?.persona_id ?? getCurrentPersona(),
               force: rawArgs?.force,
             });
 
@@ -628,6 +662,34 @@ export class CreedSpaceMCPServer {
             };
           }
 
+          case 'decision_gate_screen': {
+            const args = validateToolArgs(DecisionGateScreenSchema, {
+              inputText: rawArgs?.input_text,
+              vcpContext: rawArgs?.vcp_context,
+              constitutionRules: rawArgs?.constitution_rules,
+            });
+            const decisionApiKey =
+              process.env.CREEDSPACE_DECISION_API_KEY ??
+              process.env.GEMINI_API_KEY ??
+              process.env.OPENROUTER_API_KEY ??
+              '';
+            const result = await screenWithDecision2({
+              apiKey: decisionApiKey,
+              inputText: args.inputText,
+              vcpContext: args.vcpContext,
+              constitutionRules: args.constitutionRules,
+              signal: timeoutSignal(),
+            });
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify(result, null, 2),
+                },
+              ],
+            };
+          }
+
           default:
             throw new Error(`Unknown tool: ${name}`);
         }
@@ -637,7 +699,7 @@ export class CreedSpaceMCPServer {
         const errorContext = {
           toolName: name,
           argsRedacted: true,
-          persona: this.currentPersona,
+          persona: getCurrentPersona(),
           timestamp: new Date().toISOString(),
           stack: error instanceof Error ? error.stack : undefined,
         };
@@ -659,16 +721,27 @@ export class CreedSpaceMCPServer {
 
   async start(): Promise<void> {
     if (this.transportType === 'http') {
-      // HTTP transport mode
-      this.httpHandle = await startHttpTransport(this.server, {
-        port: this.httpConfig.port,
-        host: this.httpConfig.host,
-        corsEnabled: this.httpConfig.cors,
-        corsOrigins: this.httpConfig.corsOrigins,
-        enableJsonResponse: this.httpConfig.enableJsonResponse ?? true,
-        apiKey: this.client.getApiKey(),
-        stateless: this.httpConfig.stateless,
-      });
+      // HTTP transport mode: create a dedicated MCP Server per request/session
+      // so concurrent stateless calls and multi-client stateful sessions never
+      // collide on a singleton Protocol._transport binding or leak persona state.
+      const stateless = Boolean(this.httpConfig.stateless);
+      this.httpHandle = await startHttpTransport(
+        () =>
+          this.createProtocolServer({
+            stateless,
+            initialPersona: this.currentPersona,
+            syncInstancePersona: false,
+          }),
+        {
+          port: this.httpConfig.port,
+          host: this.httpConfig.host,
+          corsEnabled: this.httpConfig.cors,
+          corsOrigins: this.httpConfig.corsOrigins,
+          enableJsonResponse: this.httpConfig.enableJsonResponse ?? true,
+          apiKey: this.client.getApiKey(),
+          stateless: this.httpConfig.stateless,
+        }
+      );
 
       console.error('Creed Space MCP Server started (HTTP transport)');
       console.error(`Active persona: ${this.currentPersona}`);

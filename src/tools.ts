@@ -365,6 +365,30 @@ export const CREEDSPACE_TOOLS: Tool[] = [
       required: ['entity_id', 'scale'],
     },
   },
+  {
+    name: 'decision_gate_screen',
+    description:
+      'Fast single-call zero-output-token Gemini Decision 2 first-line VCP & PDP safety screen (uses GEMINI_API_KEY or OPENROUTER_API_KEY from server environment)',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        input_text: {
+          type: 'string',
+          description: 'The prompt, tool payload, or candidate response to screen',
+        },
+        vcp_context: {
+          type: 'string',
+          description: 'Optional active VCP token, CSM-1 code, or constitutional context',
+        },
+        constitution_rules: {
+          type: 'object',
+          description: 'Optional map of rule_id -> rule description (up to 950 rules in one call)',
+          additionalProperties: { type: 'string' },
+        },
+      },
+      required: ['input_text'],
+    },
+  },
 
   // VCP Protocol Stack Interop Tools — RESERVED. These four tools are declared
   // but NOT yet implemented in the CallToolRequestSchema handler (server.ts),

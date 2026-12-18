@@ -5,6 +5,7 @@ export { CREEDSPACE_TOOLS } from './tools.js';
 export * from './types.js';
 export * from './version.js';
 export * from './validation.js';
+export * from './decision-gate.js';
 
 // Transport exports
 export * from './transports/index.js';
