@@ -13,6 +13,11 @@ name: Publish to MCP Registry
 # Hence the automatic chain off a successful npm publish, plus the wait below.
 on:
   workflow_dispatch:
+    inputs:
+      directory_revision:
+        description: Optional positive revision for a listing-only update of the published package
+        type: string
+        required: false
   workflow_run:
     workflows: ["Publish to NPM"]
     types: [completed]
@@ -82,6 +87,27 @@ jobs:
           curl -sL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" \
             | tar xz mcp-publisher
           sudo mv mcp-publisher /usr/local/bin/
+
+      # Keep the checked-in server, installed package and npm version in lockstep.
+      # Only the directory record gets an intermediate, unique SemVer.
+      - name: Prepare a directory-only revision
+        if: github.event_name == 'workflow_dispatch' && inputs.directory_revision != ''
+        env:
+          REVISION: ${{ inputs.directory_revision }}
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const listing = require('./server.json');
+          const revision = process.env.REVISION;
+          const version = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(listing.version);
+          if (process.env.GITHUB_REF !== 'refs/heads/main' || !version || !/^[1-9]\d{0,5}$/.test(revision)) {
+            throw new Error('A directory revision requires main, a stable package and a positive revision.');
+          }
+          const [, major, minor, patch] = version;
+          listing.version = [major, minor, BigInt(patch) + 1n].join('.') + '-0.registry.' + revision;
+          fs.writeFileSync('server.json', JSON.stringify(listing, null, 2) + '\n');
+          NODE
+          mcp-publisher validate server.json
 
       - name: Login (GitHub OIDC)
         run: mcp-publisher login github-oidc
