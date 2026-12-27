@@ -1,21 +1,17 @@
-# creedspace-mcp-server
+<a href="https://www.creed.space/"><img src="https://www.creed.space/brand/appicon-192.png" width="72" alt="Creed Space"></a>
 
-Universal MCP server for Creed Space - AI safety guardrails in 10 seconds.
+# Creed Space MCP Server
+
+Choose a persona, explore constitutions and review proposed actions against your values.
 
 [![npm version](https://img.shields.io/npm/v/@creedspace/mcp-server.svg)](https://www.npmjs.com/package/@creedspace/mcp-server)
-[![smithery badge](https://smithery.ai/badge/nell/creedspace)](https://smithery.ai/server/nell/creedspace)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 ## Available in
 
-The server is published to the canonical MCP catalogues, so registry-aware clients can discover and install it directly — or use any command in [Quick Start](#quick-start) below.
+Install [`@creedspace/mcp-server` from npm](https://www.npmjs.com/package/@creedspace/mcp-server) or search for `io.github.Creed-Space/creedspace-mcp-server` in a registry-aware client.
 
-- **[npm](https://www.npmjs.com/package/@creedspace/mcp-server)** — `@creedspace/mcp-server`, the package every install path resolves to.
-- **[Official MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.Creed-Space/creedspace-mcp-server)** — `io.github.Creed-Space/creedspace-mcp-server`.
-- **[GitHub](https://github.com/Creed-Space/creedspace-mcp-server)** — source, issues, and the `server.json` manifest.
-- **[Smithery](https://smithery.ai/server/nell/creedspace)** — `nell/creedspace`, a gateway-fronted Streamable HTTP endpoint.
-
-Also rolling out across the wider MCP ecosystem: [mcp.directory](https://mcp.directory), [mcpservers.org](https://mcpservers.org), [PulseMCP](https://www.pulsemcp.com) (via the registry ingest), and [mcp.so](https://mcp.so).
+[Official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Creed-Space%2Fcreedspace-mcp-server/versions/latest) · [Server manifest](server.json) · [Quick start](#quick-start)
 
 ## Quick Start
 
