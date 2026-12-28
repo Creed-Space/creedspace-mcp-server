@@ -1,119 +1,126 @@
 name: Publish to MCP Registry
 
-# Publishes server.json to the Official MCP Registry using GitHub Actions OIDC.
-# OIDC from this repo grants the io.github.Creed-Space/* namespace (the registry
-# grants the repository owner's namespace to Actions runs — no user token needed).
-#
-# This lane only handles independently approved editorial updates while 1.1.4 is live.
-# Require a separate release and listing review before switching the registry to 2.0.0.
 on:
   workflow_dispatch:
-    inputs:
-      directory_revision:
-        description: Optional positive revision for a listing-only update of the published package
-        type: string
-        required: false
-permissions:
-  id-token: write
-  contents: read
+
+permissions: {}
+
+concurrency:
+  group: creedspace-mcp-registry-2.0.0
+  cancel-in-progress: false
 
 jobs:
+  verify:
+    if: github.repository_id == '1287722140' && github.ref == 'refs/heads/main' && github.ref_protected && github.sha == vars.MCP_LISTING_SHA
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      attestations: read
+      checks: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.18.0'
+          package-manager-cache: false
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6
+        with:
+          cosign-release: v3.0.6
+      - name: Require the approved immutable release, exact npm bytes and matching listing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ vars.MCP_RELEASE_SHA }}
+          RUN: ${{ vars.MCP_RELEASE_RUN_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE" =~ ^[0-9a-f]{40}$ && "$RUN" =~ ^[1-9][0-9]*$ ]]
+          repo=Creed-Space/creedspace-mcp-server
+          tag=mcp-v2.0.0
+          workflow=.github/workflows/mcp-server-release.yml
+          identity="https://github.com/$repo/$workflow@refs/tags/$tag"
+          digest=116c7a1f9366caf8699a603fbb2e0950d593d2231c8b58d1b64499e8c144d5b5
+          package=creedspace-mcp-server-2.0.0.tgz
+          test "$GITHUB_REPOSITORY" = "$repo"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$SOURCE" HEAD
+          test "$(git diff --name-only "$SOURCE" HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/mcp-registry-publish.yml server.json)"
+          python3 -I scripts/ci/verify_live_github_tag.py --repository "$repo" --tag "$tag" --expected-sha "$SOURCE"
+          bash scripts/ci/verify_public_release_eligibility.sh "$repo" "$SOURCE"
+          gh api "repos/$repo/actions/runs/$RUN" | jq -e --arg tag "$tag" --arg wf "$workflow" '
+            .repository.id == 1287722140 and .head_repository.id == 1287722140 and
+            .head_sha == env.SOURCE and .head_branch == $tag and .path == $wf and
+            .id == (env.RUN | tonumber) and .event == "push" and .status == "completed" and .conclusion == "success"'
+          gh api "repos/$repo/releases/tags/$tag" | jq -e --arg tag "$tag" --arg pkg "$package" '
+            .tag_name == $tag and .target_commitish == env.SOURCE and .immutable == true and
+            .draft == false and .prerelease == false and all(.assets[]; .state == "uploaded") and
+            ([.assets[].name] | sort) == ([$pkg, "SHA256SUMS.txt", "release-manifest.json",
+              "creedspace-mcp-server.sigstore.json", "sbom.spdx.json", "sbom.sigstore.json",
+              "release-assets.json", "release-assets.sigstore.json"] | sort)'
+          mkdir release signatures
+          gh release download "$tag" -R "$repo" -D signatures
+          mv "signatures/$package" signatures/SHA256SUMS.txt signatures/release-manifest.json release/
+          echo "$digest  release/$package" | sha256sum -c -
+          python3 -I scripts/ci/verify_mcp_release_assets.py verify --version 2.0.0 --source-sha "$SOURCE" \
+            --tag "$tag" --package-sha256 "$digest" --repository "$repo" --workflow-name 'MCP Server Release' \
+            --workflow-identity "$identity" --run-id "$RUN"
+          (cd release && sha256sum -c SHA256SUMS.txt)
+          verify_blob() {
+            cosign verify-blob --bundle "signatures/$1.sigstore.json" --certificate-identity "$identity" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com "$2"
+          }
+          verify_blob creedspace-mcp-server "release/$package"
+          verify_blob sbom signatures/sbom.spdx.json
+          verify_blob release-assets signatures/release-assets.json
+          gh attestation verify "release/$package" --repo "$repo" --source-digest "$SOURCE" \
+            --source-ref "refs/tags/$tag" --cert-identity "$identity" --deny-self-hosted-runners
+          python3 -I scripts/ci/verify_npm_registry_artifact.py --package @creedspace/mcp-server \
+            --version 2.0.0 --artifact "release/$package"
+          echo 'c847976e40090cdf6494ff5f7f93eb6a480ad5c703299071acda99d6f2989aaa  server.json' | sha256sum -c -
+          jq -e --slurpfile p distribution/package.json '
+            .name == $p[0].mcpName and .version == "2.0.0" and .version == $p[0].version and
+            (.packages | length) == 1 and .packages[0].identifier == $p[0].name and
+            .packages[0].version == .version and .packages[0].registryType == "npm"' server.json
+          test "$(npm view @creedspace/mcp-server version --registry=https://registry.npmjs.org)" = 2.0.0
+
   publish:
-    runs-on: ubuntu-latest
-    # Listing changes require a separate review after the immutable release.
-    if: github.ref == 'refs/heads/main' && vars.MCP_LEGACY_LISTING_SHA == github.sha
+    needs: verify
+    if: github.repository_id == '1287722140' && github.ref == 'refs/heads/main' && github.ref_protected && github.sha == vars.MCP_LISTING_SHA
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     environment: mcp-registry-production
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
-        with:
-          node-version: '22.x'
-
-      # server.json carries the version twice and package.json a third time.
-      # Drift means registering a listing that points at the wrong tarball, and
-      # the registry cannot catch it — the stale version would resolve fine.
-      - name: Check server.json agrees with package.json
-        run: |
-          package_name=$(node -p "require('./package.json').name")
-          package_version=$(node -p "require('./package.json').version")
-          server_version=$(node -p "require('./server.json').version")
-          entry_name=$(node -p "require('./server.json').packages[0].identifier")
-          entry_version=$(node -p "require('./server.json').packages[0].version")
-          mismatch=0
-          if [ "${entry_name}" != "${package_name}" ]; then
-            echo "::error::server.json packages[0].identifier ${entry_name} != package.json name ${package_name}"
-            mismatch=1
-          fi
-          for candidate in "${server_version}" "${entry_version}"; do
-            if [ "${candidate}" != "${package_version}" ]; then
-              echo "::error::server.json version ${candidate} != package.json version ${package_version}"
-              mismatch=1
-            fi
-          done
-          [ "${mismatch}" -eq 0 ] || exit 1
-          echo "server.json and package.json agree on ${package_name}@${package_version}"
-
-      # npm's read replicas lag a publish by seconds to a couple of minutes.
-      - name: Wait for the npm release to be visible
-        run: |
-          package_name=$(node -p "require('./package.json').name")
-          package_version=$(node -p "require('./package.json').version")
-          for attempt in $(seq 1 20); do
-            if npm view "${package_name}@${package_version}" version >/dev/null 2>&1; then
-              echo "npm serves ${package_name}@${package_version} (attempt ${attempt})"
-              exit 0
-            fi
-            echo "attempt ${attempt}/20: ${package_name}@${package_version} is not on npm yet; waiting 15s"
-            sleep 15
-          done
-          echo "::error::${package_name}@${package_version} never appeared on npm after 5 minutes. Stop and review the approved package state."
-          exit 1
-
-      - name: Require the approved legacy listing
-        run: |
-          test "$(node -p "require('./package.json').version")" = 1.1.4
-          test "$(npm view @creedspace/mcp-server version)" = 1.1.4
-
-      - name: Install mcp-publisher
-        env:
-          VERSION: ${{ vars.MCP_PUBLISHER_VERSION }}
-          DIGEST: ${{ vars.MCP_PUBLISHER_SHA256 }}
+      - name: Check the pinned publisher and validate the approved listing
+        shell: bash
         run: |
           set -euo pipefail
-          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
-          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/$VERSION/mcp-publisher_linux_amd64.tar.gz" -o publisher.tgz
-          echo "$DIGEST  publisher.tgz" | sha256sum -c -
+          echo 'c847976e40090cdf6494ff5f7f93eb6a480ad5c703299071acda99d6f2989aaa  server.json' | sha256sum -c -
+          curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/modelcontextprotocol/registry/releases/download/v1.8.45/mcp-publisher_linux_amd64.tar.gz -o publisher.tgz
+          echo 'bc5788bfe84a5766eaed844a17116c12dc4ea1e90d840fa2fa723f7561d05a83  publisher.tgz' | sha256sum -c -
           tar xzf publisher.tgz mcp-publisher
-          sudo mv mcp-publisher /usr/local/bin/
-
-      # Keep the checked-in server, installed package and npm version in lockstep.
-      # Only the directory record gets an intermediate, unique SemVer.
-      - name: Prepare a directory-only revision
-        if: github.event_name == 'workflow_dispatch' && inputs.directory_revision != ''
+          ./mcp-publisher validate server.json
+      - name: Recheck protected main and npm immediately before GitHub OIDC
         env:
-          REVISION: ${{ inputs.directory_revision }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          node <<'NODE'
-          const fs = require('node:fs');
-          const listing = require('./server.json');
-          const revision = process.env.REVISION;
-          const version = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(listing.version);
-          if (process.env.GITHUB_REF !== 'refs/heads/main' || !version || !/^[1-9]\d{0,5}$/.test(revision)) {
-            throw new Error('A directory revision requires main, a stable package and a positive revision.');
-          }
-          const [, major, minor, patch] = version;
-          listing.version = [major, minor, BigInt(patch) + 1n].join('.') + '-0.registry.' + revision;
-          fs.writeFileSync('server.json', JSON.stringify(listing, null, 2) + '\n');
-          NODE
-          mcp-publisher validate server.json
-
-      - name: Login (GitHub OIDC)
-        run: mcp-publisher login github-oidc
-
-      - name: Publish
-        run: mcp-publisher publish
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq 'select(.protected == true) | .commit.sha')" = "$GITHUB_SHA"
+          test "$(curl -fsS https://registry.npmjs.org/@creedspace%2fmcp-server/latest | jq -er '.version')" = 2.0.0
+      - name: Publish the approved listing
+        run: |
+          set -euo pipefail
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish
