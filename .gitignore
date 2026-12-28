@@ -11,3 +11,7 @@ coverage/
 logs/
 # MCPB bundle artefacts
 *.mcpb
+
+# Only the reviewed distribution folder may contain compiled package files.
+!distribution/dist/
+!distribution/dist/**

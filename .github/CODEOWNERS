@@ -1,0 +1,5 @@
+/.github/ @NellInc
+/scripts/ci/ @NellInc
+/distribution/ @NellInc
+/publish.sh @NellInc
+/server.json @NellInc
