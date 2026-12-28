@@ -1,8 +1,5 @@
 name: CI
 
-# Run the full test matrix on every push and pull request, not only when a
-# release tag is pushed. Publishing (publish.yml) still runs its own test gate,
-# but this catches a broken test at PR/commit time instead of at `npm version`.
 on:
   push:
     branches: [main]
@@ -20,7 +17,8 @@ permissions:
 
 jobs:
   test:
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
+    name: test (${{ matrix.node-version }})
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -28,10 +26,12 @@ jobs:
         node-version: [20.x, 22.x]
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
 
       - name: Use Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
@@ -47,3 +47,24 @@ jobs:
 
       - name: Check types
         run: npx tsc --noEmit
+
+  distribution:
+    name: Distribution integrity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.18.0'
+      - name: Exercise rejection cases
+        run: |
+          python3 -I .github/release/test_grant.py
+          python3 -I .github/release/test_distribution.py
+          python3 -I .github/release/test_policy.py
+      - name: Build and exercise the reviewed distribution
+        run: python3 -I .github/release/build_distribution.py --output release

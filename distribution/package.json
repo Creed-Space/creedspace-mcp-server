@@ -1,0 +1,64 @@
+{
+  "name": "@creedspace/mcp-server",
+  "version": "2.0.0",
+  "mcpName": "io.github.Creed-Space/creedspace-mcp-server",
+  "description": "Choose a persona, explore constitutions and review proposed actions against your values.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "creedspace-mcp": "dist/cli.js"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "ai-safety",
+    "creed-space",
+    "claude",
+    "llm",
+    "guardrails"
+  ],
+  "author": "Nell Watson",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Creed-Space/creedspace-mcp-server.git"
+  },
+  "homepage": "https://www.creed.space/",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.1",
+    "commander": "12.1.0",
+    "cors": "2.8.5",
+    "express": "4.22.3",
+    "express-rate-limit": "7.5.1",
+    "zod": "4.6.7"
+  },
+  "bundleDependencies": [
+    "@modelcontextprotocol/sdk",
+    "commander",
+    "cors",
+    "express",
+    "express-rate-limit",
+    "zod"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "overrides": {
+    "@hono/node-server": "2.1.6",
+    "@istanbuljs/load-nyc-config": {
+      "js-yaml": "4.3.2"
+    },
+    "fast-uri": "3.1.9",
+    "handlebars": "4.7.10",
+    "hono": "4.13.16",
+    "ip-address": "10.7.4",
+    "qs": "6.16.2"
+  },
+  "files": [
+    "dist",
+    "!dist/postinstall.js",
+    "!dist/postinstall.d.ts",
+    "README.md",
+    "npm-shrinkwrap.json"
+  ]
+}

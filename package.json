@@ -20,9 +20,7 @@
     "format:check": "prettier --check src/**/*.ts",
     "validate": "npm run lint && npm run format:check && npm run test",
     "prepublishOnly": "npm run validate && npm run build && test -z \"$(find dist -name '*.map' 2>/dev/null)\"",
-    "postinstall": "node -e \"try{const f='./dist/postinstall.js';require('fs').existsSync(f)&&require(f)}catch{}\"",
-    "version": "npm run format && git add -A src",
-    "postversion": "git push && git push --tags"
+    "postinstall": "node -e \"try{const f='./dist/postinstall.js';require('fs').existsSync(f)&&require(f)}catch{}\""
   },
   "keywords": [
     "mcp",
@@ -70,5 +68,6 @@
   "files": [
     "dist",
     "README.md"
-  ]
+  ],
+  "private": true
 }

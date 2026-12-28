@@ -4,13 +4,8 @@ name: Publish to MCP Registry
 # OIDC from this repo grants the io.github.Creed-Space/* namespace (the registry
 # grants the repository owner's namespace to Actions runs — no user token needed).
 #
-# The registry resolves and validates every package listed in server.json before
-# accepting the submission, so it can only publish AFTER the npm release is live.
-# The 2026-07-23 run failed exactly there — dispatched a minute after the v1.1.4
-# tag, while the npm publish was still failing on a missing token:
-#   "NPM package '@creedspace/mcp-server' exists, but version '1.1.4' was not
-#    found (status: 404)"
-# Hence the automatic chain off a successful npm publish, plus the wait below.
+# This lane only handles independently approved editorial updates while 1.1.4 is live.
+# Require a separate release and listing review before switching the registry to 2.0.0.
 on:
   workflow_dispatch:
     inputs:
@@ -18,10 +13,6 @@ on:
         description: Optional positive revision for a listing-only update of the published package
         type: string
         required: false
-  workflow_run:
-    workflows: ["Publish to NPM"]
-    types: [completed]
-
 permissions:
   id-token: write
   contents: read
@@ -29,16 +20,16 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    # workflow_run fires on failure and cancellation too; only chase a green publish.
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    # Listing changes require a separate review after the immutable release.
+    if: github.ref == 'refs/heads/main' && vars.MCP_LEGACY_LISTING_SHA == github.sha
+    environment: mcp-registry-production
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          # A workflow_run checkout defaults to the default branch, which is not
-          # necessarily the commit that was published; take the triggering one.
-          ref: ${{ github.event.workflow_run.head_sha || github.ref }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '22.x'
 
@@ -79,13 +70,25 @@ jobs:
             echo "attempt ${attempt}/20: ${package_name}@${package_version} is not on npm yet; waiting 15s"
             sleep 15
           done
-          echo "::error::${package_name}@${package_version} never appeared on npm after 5 minutes. Publish it first (the Publish to NPM workflow), then re-run this one."
+          echo "::error::${package_name}@${package_version} never appeared on npm after 5 minutes. Stop and review the approved package state."
           exit 1
 
-      - name: Install mcp-publisher
+      - name: Require the approved legacy listing
         run: |
-          curl -sL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" \
-            | tar xz mcp-publisher
+          test "$(node -p "require('./package.json').version")" = 1.1.4
+          test "$(npm view @creedspace/mcp-server version)" = 1.1.4
+
+      - name: Install mcp-publisher
+        env:
+          VERSION: ${{ vars.MCP_PUBLISHER_VERSION }}
+          DIGEST: ${{ vars.MCP_PUBLISHER_SHA256 }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/$VERSION/mcp-publisher_linux_amd64.tar.gz" -o publisher.tgz
+          echo "$DIGEST  publisher.tgz" | sha256sum -c -
+          tar xzf publisher.tgz mcp-publisher
           sudo mv mcp-publisher /usr/local/bin/
 
       # Keep the checked-in server, installed package and npm version in lockstep.

@@ -1,0 +1,830 @@
+name: MCP Server Release
+
+on:
+  push:
+    tags:
+      - "mcp-v2.0.0"
+
+permissions: {}
+
+concurrency:
+  group: mcp-public-release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  release-authority:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120  # generous: bounds a dead runner without truncating a real publish/rollback
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    steps:
+      - name: Checkout the exact workflow source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v3.0.6
+
+      - name: Verify exact MCP release authority before any publication credential
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MCP_GRANT_APP_ID: ${{ vars.MCP_GRANT_APP_ID }}
+          MCP_SOURCE_WORKFLOW_IDENTITY: ${{ vars.MCP_SOURCE_WORKFLOW_IDENTITY }}
+          SOURCE_SHA: ${{ github.sha }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY_ID" = 1287722140
+          test "$GITHUB_REPOSITORY" = Creed-Space/creedspace-mcp-server
+          test "$GITHUB_REF" = refs/tags/mcp-v2.0.0
+          test "$GITHUB_REF_PROTECTED" = true
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq 'select(.protected == true) | .commit.sha')" = "$SOURCE_SHA"
+          python3 -I .github/release/verify_grant.py --stage authority
+          python3 -I scripts/ci/verify_live_github_tag.py \
+            --repository "$GITHUB_REPOSITORY" \
+            --tag "$TAG_NAME" \
+            --expected-sha "$SOURCE_SHA"
+          bash scripts/ci/verify_public_release_eligibility.sh \
+            "$GITHUB_REPOSITORY" \
+            "$SOURCE_SHA"
+
+  compatibility:
+    needs: release-authority
+    permissions:
+      contents: read
+    name: Tagged compatibility (${{ matrix.node-version }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [20.x, 22.x]
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Use Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Build TypeScript
+        run: npm run build
+
+      - name: Check types
+        run: npx tsc --noEmit
+
+  build-and-test:
+    needs: [release-authority, compatibility]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120  # generous: bounds a dead runner without truncating a real publish/rollback
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      sha256: ${{ steps.hash.outputs.sha256 }}
+    steps:
+      - name: Checkout the immutable release tag
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "24.18.0"
+
+      - name: Verify tag, source SHA, package name, and version
+        id: release
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG_NAME" =~ ^mcp-v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "::error::MCP release tag must be mcp-vX.Y.Z."
+            exit 1
+          fi
+          VERSION="${BASH_REMATCH[1]}"
+          TAG_COMMIT="$(git rev-parse "refs/tags/${TAG_NAME}^{commit}")"
+          HEAD_COMMIT="$(git rev-parse HEAD)"
+          if [ "$TAG_COMMIT" != "$SOURCE_SHA" ] || [ "$HEAD_COMMIT" != "$SOURCE_SHA" ]; then
+            echo "::error::Release tag, checked-out source, and workflow SHA are not identical."
+            exit 1
+          fi
+          git show-ref --verify --quiet refs/remotes/origin/main || {
+            echo "::error::Protected main history was not fetched with the release checkout."
+            exit 1
+          }
+          if ! git merge-base --is-ancestor "$SOURCE_SHA" origin/main; then
+            echo "::error::MCP release tag is not rooted in the protected main history."
+            exit 1
+          fi
+
+          test "$TAG_NAME" = mcp-v2.0.0
+          printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Build and exercise the reviewed distribution
+        id: hash
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          SOURCE_SHA: ${{ github.sha }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          python3 -I .github/release/build_distribution.py --output release
+          packages=(release/creedspace-mcp-server-2.0.0.tgz)
+          echo '116c7a1f9366caf8699a603fbb2e0950d593d2231c8b58d1b64499e8c144d5b5  release/creedspace-mcp-server-2.0.0.tgz' | sha256sum -c -
+          SHA256="$(sha256sum "${packages[0]}" | cut -d' ' -f1)"
+          printf '%s  %s\n' "$SHA256" "$(basename "${packages[0]}")" > release/SHA256SUMS.txt
+          (cd release && sha256sum -c SHA256SUMS.txt)
+          printf 'sha256=%s\n' "$SHA256" >> "$GITHUB_OUTPUT"
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+
+          manifest = {
+              "source_sha": os.environ["SOURCE_SHA"],
+              "tag": os.environ["TAG_NAME"],
+              "version": os.environ["VERSION"],
+              "package": "@creedspace/mcp-server",
+          }
+          pathlib.Path("release/release-manifest.json").write_text(
+              json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+          )
+          PY
+
+      - name: Upload immutable MCP release bundle
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mcp-release-${{ github.sha }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  sign-and-attest:
+    needs: [release-authority, build-and-test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120  # generous: bounds a dead runner without truncating a real publish/rollback
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout the exact workflow source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Download immutable MCP release bundle
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: mcp-release-${{ github.sha }}
+          path: release
+
+      - name: Reverify package provenance
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+          TAG_NAME: ${{ github.ref_name }}
+          VERSION: ${{ needs.build-and-test.outputs.version }}
+        run: |
+          set -euo pipefail
+          echo '116c7a1f9366caf8699a603fbb2e0950d593d2231c8b58d1b64499e8c144d5b5  release/creedspace-mcp-server-2.0.0.tgz' | sha256sum -c -
+          (cd release && sha256sum -c SHA256SUMS.txt)
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import tarfile
+
+          release = pathlib.Path("release")
+          manifest = json.loads((release / "release-manifest.json").read_text())
+          expected = {
+              "source_sha": os.environ["SOURCE_SHA"],
+              "tag": os.environ["TAG_NAME"],
+              "version": os.environ["VERSION"],
+              "package": "@creedspace/mcp-server",
+          }
+          if manifest != expected:
+              raise SystemExit("MCP release manifest does not match this immutable workflow run")
+          packages = list(release.glob("creedspace-mcp-server-*.tgz"))
+          if len(packages) != 1:
+              raise SystemExit("expected exactly one MCP npm tarball")
+          with tarfile.open(packages[0], "r:gz") as archive:
+              names = set(archive.getnames())
+              package = json.load(archive.extractfile("package/package.json"))
+          required = {"package/dist/index.js", "package/dist/cli.js"}
+          expected_repository = {
+              "type": "git",
+              "url": "git+https://github.com/Creed-Space/creedspace-mcp-server.git",
+          }
+          if not required.issubset(names) or any(
+              name.startswith("package/dist/") and name.endswith(".map")
+              for name in names
+          ):
+              raise SystemExit("MCP tarball is missing runtime entrypoints or contains source maps")
+          forbidden_lifecycle = {"preinstall", "install", "postinstall"} & set(
+              package.get("scripts") or {}
+          )
+          if forbidden_lifecycle:
+              raise SystemExit(
+                  "MCP tarball contains forbidden install-time lifecycle scripts: "
+                  + ", ".join(sorted(forbidden_lifecycle))
+              )
+          if (
+              package.get("name") != "@creedspace/mcp-server"
+              or package.get("version") != os.environ["VERSION"]
+              or package.get("repository") != expected_repository
+          ):
+              raise SystemExit("MCP package identity, version, or repository does not match the release")
+          PY
+
+      - name: Setup Cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v3.0.6
+
+      - name: Sign package with Sigstore
+        shell: bash
+        env:
+          VERSION: ${{ needs.build-and-test.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p signatures
+          package="release/creedspace-mcp-server-${VERSION}.tgz"
+          test -f "$package"
+          cosign sign-blob \
+            --yes \
+            --bundle signatures/creedspace-mcp-server.sigstore.json \
+            "$package"
+
+      - name: Generate SBOM from the packaged release
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
+        with:
+          path: release
+          format: spdx-json
+          output-file: signatures/sbom.spdx.json
+
+      - name: Sign SBOM
+        run: |
+          set -euo pipefail
+          cosign sign-blob \
+            --yes \
+            --bundle signatures/sbom.sigstore.json \
+            signatures/sbom.spdx.json
+
+      - name: Create the exact signed release asset manifest
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+          TAG_NAME: ${{ github.ref_name }}
+          VERSION: ${{ needs.build-and-test.outputs.version }}
+          SHA256: ${{ needs.build-and-test.outputs.sha256 }}
+          WORKFLOW_IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/mcp-server-release.yml@${{ github.ref }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/ci/verify_mcp_release_assets.py create \
+            --version "$VERSION" \
+            --source-sha "$SOURCE_SHA" \
+            --tag "$TAG_NAME" \
+            --package-sha256 "$SHA256" \
+            --repository "$GITHUB_REPOSITORY" \
+            --workflow-name "$GITHUB_WORKFLOW" \
+            --workflow-identity "$WORKFLOW_IDENTITY" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT"
+
+      - name: Sign the exact release asset manifest
+        run: |
+          set -euo pipefail
+          cosign sign-blob \
+            --yes \
+            --bundle signatures/release-assets.sigstore.json \
+            signatures/release-assets.json
+
+      - name: Verify every signed blob and the exact asset set before upload
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+          TAG_NAME: ${{ github.ref_name }}
+          VERSION: ${{ needs.build-and-test.outputs.version }}
+          SHA256: ${{ needs.build-and-test.outputs.sha256 }}
+          SIGSTORE_OIDC_ISSUER: https://token.actions.githubusercontent.com
+          WORKFLOW_IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/mcp-server-release.yml@${{ github.ref }}
+        run: |
+          set -euo pipefail
+          package="release/creedspace-mcp-server-${VERSION}.tgz"
+          python3 -I scripts/ci/verify_mcp_release_assets.py verify \
+            --version "$VERSION" \
+            --source-sha "$SOURCE_SHA" \
+            --tag "$TAG_NAME" \
+            --package-sha256 "$SHA256" \
+            --repository "$GITHUB_REPOSITORY" \
+            --workflow-name "$GITHUB_WORKFLOW" \
+            --workflow-identity "$WORKFLOW_IDENTITY" \
+            --run-id "$GITHUB_RUN_ID"
+          cosign verify-blob \
+            --bundle signatures/creedspace-mcp-server.sigstore.json \
+            --certificate-identity "$WORKFLOW_IDENTITY" \
+            --certificate-oidc-issuer "$SIGSTORE_OIDC_ISSUER" \
+            "$package"
+          cosign verify-blob \
+            --bundle signatures/sbom.sigstore.json \
+            --certificate-identity "$WORKFLOW_IDENTITY" \
+            --certificate-oidc-issuer "$SIGSTORE_OIDC_ISSUER" \
+            signatures/sbom.spdx.json
+          cosign verify-blob \
+            --bundle signatures/release-assets.sigstore.json \
+            --certificate-identity "$WORKFLOW_IDENTITY" \
+            --certificate-oidc-issuer "$SIGSTORE_OIDC_ISSUER" \
+            signatures/release-assets.json
+
+      - name: Generate build provenance attestation
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
+        with:
+          subject-path: release/creedspace-mcp-server-${{ needs.build-and-test.outputs.version }}.tgz
+
+      - name: Upload signatures and SBOM
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mcp-signatures-${{ github.sha }}
+          path: |
+            signatures/creedspace-mcp-server.sigstore.json
+            signatures/sbom.spdx.json
+            signatures/sbom.sigstore.json
+            signatures/release-assets.json
+            signatures/release-assets.sigstore.json
+          if-no-files-found: error
+          retention-days: 7
+
+  release-readiness:
+    needs: [release-authority, build-and-test, sign-and-attest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120  # generous: bounds a dead runner without truncating a real publish/rollback
+    environment:
+      name: mcp-github-release-production
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the exact workflow source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify exact live tag before public readiness
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ github.sha }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          python3 -I scripts/ci/verify_live_github_tag.py \
+            --repository "$GITHUB_REPOSITORY" \
+            --tag "$TAG_NAME" \
+            --expected-sha "$SOURCE_SHA"
+
+      - name: Prove immutable release settings and authority
+        env:
+          GH_TOKEN: ${{ secrets.IMMUTABLE_RELEASES_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::IMMUTABLE_RELEASES_READ_TOKEN is absent from mcp-github-release-production."
+            exit 1
+          fi
+          settings_file="$RUNNER_TEMP/immutable-release-settings.json"
+          gh api \
+            --method GET \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2026-03-10" \
+            "/repos/$GITHUB_REPOSITORY/immutable-releases" > "$settings_file"
+          python3 - "$settings_file" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          settings = json.loads(pathlib.Path(sys.argv[1]).read_text())
+          if not isinstance(settings, dict) or settings.get("enabled") is not True:
+              raise SystemExit("GitHub immutable releases are not enabled for the target repository")
+          PY
+
+  publish-npm:
+    needs: [release-authority, build-and-test, sign-and-attest, release-readiness]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120  # generous: bounds a dead runner without truncating a real publish/rollback
+    environment:
+      name: mcp-npm-production
+    permissions:
+      actions: read
+      checks: read
+      attestations: read
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout the exact workflow source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Download immutable MCP release bundle
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: mcp-release-${{ github.sha }}
+          path: release
+
+      - name: Setup Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "24.18.0"
+
+      - name: Setup Cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v3.0.6
+
+      - name: Resolve the exact public package state
+        id: registry-state
+        env:
+          VERSION: ${{ needs.build-and-test.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(release/creedspace-mcp-server-*.tgz)
+          if [ "${#packages[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one local MCP npm tarball for registry resolution."
+            exit 1
+          fi
+          registry_state="$(
+            python3 -I scripts/ci/verify_npm_registry_artifact.py resolve \
+              --package "@creedspace/mcp-server" \
+              --version "$VERSION" \
+              --artifact "${packages[0]}"
+          )" || {
+            status=$?
+            printf '%s\n' "$registry_state"
+            exit "$status"
+          }
+          case "$registry_state" in
+            exact)
+              echo "publish-needed=false" >> "$GITHUB_OUTPUT"
+              ;;
+            absent)
+              echo "publish-needed=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::Unexpected npm registry resolution state."
+              exit 1
+              ;;
+          esac
+
+      - name: Reverify immutable npm artifact
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+          TAG_NAME: ${{ github.ref_name }}
+          VERSION: ${{ needs.build-and-test.outputs.version }}
+        run: |
+          set -euo pipefail
+          echo '116c7a1f9366caf8699a603fbb2e0950d593d2231c8b58d1b64499e8c144d5b5  release/creedspace-mcp-server-2.0.0.tgz' | sha256sum -c -
+          (cd release && sha256sum -c SHA256SUMS.txt)
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import tarfile
+
+          release = pathlib.Path("release")
+          manifest = json.loads((release / "release-manifest.json").read_text())
+          expected = {
+              "source_sha": os.environ["SOURCE_SHA"],
+              "tag": os.environ["TAG_NAME"],
+              "version": os.environ["VERSION"],
+              "package": "@creedspace/mcp-server",
+          }
+          if manifest != expected:
+              raise SystemExit("MCP release manifest does not match this immutable workflow run")
+          packages = list(release.glob("creedspace-mcp-server-*.tgz"))
+          if len(packages) != 1:
+              raise SystemExit("expected exactly one MCP npm tarball")
+          with tarfile.open(packages[0], "r:gz") as archive:
+              names = set(archive.getnames())
+              package = json.load(archive.extractfile("package/package.json"))
+          required = {"package/dist/index.js", "package/dist/cli.js"}
+          expected_repository = {
+              "type": "git",
+              "url": "git+https://github.com/Creed-Space/creedspace-mcp-server.git",
+          }
+          if not required.issubset(names) or any(
+              name.startswith("package/dist/") and name.endswith(".map")
+              for name in names
+          ):
+              raise SystemExit("MCP tarball is missing runtime entrypoints or contains source maps")
+          if (
+              package.get("name") != "@creedspace/mcp-server"
+              or package.get("version") != os.environ["VERSION"]
+              or package.get("repository") != expected_repository
+          ):
+              raise SystemExit("MCP package identity, version, or repository does not match the release")
+          PY
+
+      - name: Download signatures and SBOM
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: mcp-signatures-${{ github.sha }}
+          path: signatures
+
+      - name: Reverify public release inputs
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+          TAG_NAME: ${{ github.ref_name }}
+          VERSION: ${{ needs.build-and-test.outputs.version }}
+          SHA256: ${{ needs.build-and-test.outputs.sha256 }}
+          SIGSTORE_OIDC_ISSUER: https://token.actions.githubusercontent.com
+          WORKFLOW_IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/mcp-server-release.yml@${{ github.ref }}
+        run: |
+          set -euo pipefail
+          echo '116c7a1f9366caf8699a603fbb2e0950d593d2231c8b58d1b64499e8c144d5b5  release/creedspace-mcp-server-2.0.0.tgz' | sha256sum -c -
+          (cd release && sha256sum -c SHA256SUMS.txt)
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+
+          manifest = json.loads(pathlib.Path("release/release-manifest.json").read_text())
+          expected = {
+              "source_sha": os.environ["SOURCE_SHA"],
+              "tag": os.environ["TAG_NAME"],
+              "version": os.environ["VERSION"],
+              "package": "@creedspace/mcp-server",
+          }
+          if manifest != expected:
+              raise SystemExit("MCP release manifest does not match this immutable workflow run")
+          PY
+          package="release/creedspace-mcp-server-${VERSION}.tgz"
+          python3 -I scripts/ci/verify_mcp_release_assets.py verify \
+            --version "$VERSION" \
+            --source-sha "$SOURCE_SHA" \
+            --tag "$TAG_NAME" \
+            --package-sha256 "$SHA256" \
+            --repository "$GITHUB_REPOSITORY" \
+            --workflow-name "$GITHUB_WORKFLOW" \
+            --workflow-identity "$WORKFLOW_IDENTITY" \
+            --run-id "$GITHUB_RUN_ID"
+          cosign verify-blob \
+            --bundle signatures/creedspace-mcp-server.sigstore.json \
+            --certificate-identity "$WORKFLOW_IDENTITY" \
+            --certificate-oidc-issuer "$SIGSTORE_OIDC_ISSUER" \
+            "$package"
+          cosign verify-blob \
+            --bundle signatures/sbom.sigstore.json \
+            --certificate-identity "$WORKFLOW_IDENTITY" \
+            --certificate-oidc-issuer "$SIGSTORE_OIDC_ISSUER" \
+            signatures/sbom.spdx.json
+          cosign verify-blob \
+            --bundle signatures/release-assets.sigstore.json \
+            --certificate-identity "$WORKFLOW_IDENTITY" \
+            --certificate-oidc-issuer "$SIGSTORE_OIDC_ISSUER" \
+            signatures/release-assets.json
+
+      - name: Verify authority and publish the exact package if absent
+        shell: bash
+        env:
+          PUBLISH_NEEDED: ${{ steps.registry-state.outputs.publish-needed }}
+          GH_TOKEN: ${{ github.token }}
+          MCP_GRANT_APP_ID: ${{ vars.MCP_GRANT_APP_ID }}
+          MCP_SOURCE_WORKFLOW_IDENTITY: ${{ vars.MCP_SOURCE_WORKFLOW_IDENTITY }}
+          SOURCE_SHA: ${{ github.sha }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          python3 -I .github/release/verify_grant.py --stage npm
+
+          test "$GITHUB_REF_PROTECTED" = true
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq 'select(.protected == true) | .commit.sha')" = "$SOURCE_SHA"
+          echo '116c7a1f9366caf8699a603fbb2e0950d593d2231c8b58d1b64499e8c144d5b5  release/creedspace-mcp-server-2.0.0.tgz' | sha256sum -c -
+          gh attestation verify release/creedspace-mcp-server-2.0.0.tgz \
+            --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF" \
+            --cert-identity "https://github.com/$GITHUB_WORKFLOW_REF" --deny-self-hosted-runners
+          python3 -I scripts/ci/verify_live_github_tag.py \
+            --repository "$GITHUB_REPOSITORY" \
+            --tag "$TAG_NAME" \
+            --expected-sha "$SOURCE_SHA"
+          bash scripts/ci/verify_public_release_eligibility.sh \
+            "$GITHUB_REPOSITORY" \
+            "$SOURCE_SHA"
+          python3 -I .github/release/verify_grant.py --stage npm --now
+          if [[ "$PUBLISH_NEEDED" == false ]]; then exit 0; fi
+          test "$PUBLISH_NEEDED" = true
+          unset NODE_AUTH_TOKEN NPM_TOKEN
+          cd "$RUNNER_TEMP"
+          npm publish "$GITHUB_WORKSPACE/release/creedspace-mcp-server-2.0.0.tgz" --ignore-scripts --access public --provenance --registry=https://registry.npmjs.org
+
+      - name: Read back the exact published registry artifact
+        env:
+          VERSION: ${{ needs.build-and-test.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(release/creedspace-mcp-server-*.tgz)
+          if [ "${#packages[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one local MCP npm tarball for registry readback."
+            exit 1
+          fi
+          python3 -I scripts/ci/verify_npm_registry_artifact.py \
+            --package "@creedspace/mcp-server" \
+            --version "$VERSION" \
+            --artifact "${packages[0]}"
+
+      - name: Require npm provenance for the verified bytes
+        run: python3 -I .github/release/verify_npm_provenance.py
+
+  create-release:
+    needs: [release-authority, build-and-test, sign-and-attest, release-readiness, publish-npm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120  # generous: bounds a dead runner without truncating a real publish/rollback
+    environment:
+      name: mcp-github-release-production
+    permissions:
+      actions: read
+      checks: read
+      attestations: read
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Download immutable MCP release bundle
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: mcp-release-${{ github.sha }}
+          path: release
+
+      - name: Download signatures and SBOM
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: mcp-signatures-${{ github.sha }}
+          path: signatures
+
+      - name: Setup Cosign for post-download verification
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v3.0.6
+
+      - name: Reverify public release inputs
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+          TAG_NAME: ${{ github.ref_name }}
+          VERSION: ${{ needs.build-and-test.outputs.version }}
+          SHA256: ${{ needs.build-and-test.outputs.sha256 }}
+          SIGSTORE_OIDC_ISSUER: https://token.actions.githubusercontent.com
+          WORKFLOW_IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/mcp-server-release.yml@${{ github.ref }}
+        run: |
+          set -euo pipefail
+          echo '116c7a1f9366caf8699a603fbb2e0950d593d2231c8b58d1b64499e8c144d5b5  release/creedspace-mcp-server-2.0.0.tgz' | sha256sum -c -
+          (cd release && sha256sum -c SHA256SUMS.txt)
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+
+          manifest = json.loads(pathlib.Path("release/release-manifest.json").read_text())
+          expected = {
+              "source_sha": os.environ["SOURCE_SHA"],
+              "tag": os.environ["TAG_NAME"],
+              "version": os.environ["VERSION"],
+              "package": "@creedspace/mcp-server",
+          }
+          if manifest != expected:
+              raise SystemExit("MCP release manifest does not match this immutable workflow run")
+          PY
+          package="release/creedspace-mcp-server-${VERSION}.tgz"
+          python3 -I scripts/ci/verify_mcp_release_assets.py verify \
+            --version "$VERSION" \
+            --source-sha "$SOURCE_SHA" \
+            --tag "$TAG_NAME" \
+            --package-sha256 "$SHA256" \
+            --repository "$GITHUB_REPOSITORY" \
+            --workflow-name "$GITHUB_WORKFLOW" \
+            --workflow-identity "$WORKFLOW_IDENTITY" \
+            --run-id "$GITHUB_RUN_ID"
+          cosign verify-blob \
+            --bundle signatures/creedspace-mcp-server.sigstore.json \
+            --certificate-identity "$WORKFLOW_IDENTITY" \
+            --certificate-oidc-issuer "$SIGSTORE_OIDC_ISSUER" \
+            "$package"
+          cosign verify-blob \
+            --bundle signatures/sbom.sigstore.json \
+            --certificate-identity "$WORKFLOW_IDENTITY" \
+            --certificate-oidc-issuer "$SIGSTORE_OIDC_ISSUER" \
+            signatures/sbom.spdx.json
+          cosign verify-blob \
+            --bundle signatures/release-assets.sigstore.json \
+            --certificate-identity "$WORKFLOW_IDENTITY" \
+            --certificate-oidc-issuer "$SIGSTORE_OIDC_ISSUER" \
+            signatures/release-assets.json
+
+      - name: Create release notes
+        shell: bash
+        env:
+          VERSION: ${{ needs.build-and-test.outputs.version }}
+          SHA256: ${{ needs.build-and-test.outputs.sha256 }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          cat > release-notes.md <<EOF
+          # Creed Space MCP Server v${VERSION}
+
+          Install the exact release:
+
+          \`\`\`bash
+          npm install -g --ignore-scripts --save-exact @creedspace/mcp-server@${VERSION}
+          \`\`\`
+
+          Distribution commit: \`${SOURCE_SHA}\`
+
+          Package SHA256: \`${SHA256}\`
+
+          The attached npm tarball was built once, reused for npm publication,
+          signed with Sigstore, attested with GitHub provenance, and accompanied
+          by an SPDX SBOM.
+
+          GitHub and npm provenance cover public distribution packaging.
+          Compilation was verified separately by the protected source workflow.
+          EOF
+
+      - name: Create immutable GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MCP_GRANT_APP_ID: ${{ vars.MCP_GRANT_APP_ID }}
+          MCP_SOURCE_WORKFLOW_IDENTITY: ${{ vars.MCP_SOURCE_WORKFLOW_IDENTITY }}
+          GH_IMMUTABLE_RELEASES_TOKEN: ${{ secrets.IMMUTABLE_RELEASES_READ_TOKEN }}
+          RELEASE_NAME: MCP Server v${{ needs.build-and-test.outputs.version }}
+          SOURCE_SHA: ${{ github.sha }}
+          TAG_NAME: ${{ github.ref_name }}
+          VERSION: ${{ needs.build-and-test.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Create a hidden draft, upload and verify its exact asset set against the
+          # returned release ID, then publish only that verified draft. An existing
+          # provider-immutable release is reused only when its metadata and complete
+          # asset set match byte-for-byte. Redirects and all drift remain fatal.
+          # Failed drafts remain hidden for explicit operator cleanup.
+          python3 -I .github/release/verify_grant.py --stage release
+
+          test "$GITHUB_REF_PROTECTED" = true
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq 'select(.protected == true) | .commit.sha')" = "$SOURCE_SHA"
+          echo '116c7a1f9366caf8699a603fbb2e0950d593d2231c8b58d1b64499e8c144d5b5  release/creedspace-mcp-server-2.0.0.tgz' | sha256sum -c -
+          gh attestation verify release/creedspace-mcp-server-2.0.0.tgz \
+            --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF" \
+            --cert-identity "https://github.com/$GITHUB_WORKFLOW_REF" --deny-self-hosted-runners
+          python3 -I scripts/ci/verify_live_github_tag.py \
+            --repository "$GITHUB_REPOSITORY" \
+            --tag "$TAG_NAME" \
+            --expected-sha "$SOURCE_SHA"
+          bash scripts/ci/verify_public_release_eligibility.sh \
+            "$GITHUB_REPOSITORY" \
+            "$SOURCE_SHA"
+          python3 -I .github/release/verify_grant.py --stage release --now
+          python3 -I scripts/ci/create_github_release.py \
+            --repository "$GITHUB_REPOSITORY" \
+            --tag "$TAG_NAME" \
+            --target-commitish "$SOURCE_SHA" \
+            --name "$RELEASE_NAME" \
+            --body-path release-notes.md \
+            --asset-glob "release/creedspace-mcp-server-${VERSION}.tgz" \
+            --asset-glob 'release/SHA256SUMS.txt' \
+            --asset-glob 'release/release-manifest.json' \
+            --asset-glob 'signatures/creedspace-mcp-server.sigstore.json' \
+            --asset-glob 'signatures/sbom.spdx.json' \
+            --asset-glob 'signatures/sbom.sigstore.json' \
+            --asset-glob 'signatures/release-assets.json' \
+            --asset-glob 'signatures/release-assets.sigstore.json'
