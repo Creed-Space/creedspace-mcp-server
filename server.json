@@ -3,7 +3,7 @@
   "name": "io.github.Creed-Space/creedspace-mcp-server",
   "title": "Creed Space",
   "description": "Choose a persona, explore constitutions and review proposed actions against your values.",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "websiteUrl": "https://www.creed.space/",
   "icons": [
     {
@@ -20,7 +20,7 @@
     {
       "registryType": "npm",
       "identifier": "@creedspace/mcp-server",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "transport": {
         "type": "stdio"
       },

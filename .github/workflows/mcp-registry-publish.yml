@@ -6,7 +6,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: creedspace-mcp-registry-2.0.0
+  group: creedspace-mcp-registry-2.0.1
   cancel-in-progress: false
 
 jobs:
@@ -42,11 +42,11 @@ jobs:
           set -euo pipefail
           [[ "$SOURCE" =~ ^[0-9a-f]{40}$ && "$RUN" =~ ^[1-9][0-9]*$ ]]
           repo=Creed-Space/creedspace-mcp-server
-          tag=mcp-v2.0.0
+          tag=mcp-v2.0.1
           workflow=.github/workflows/mcp-server-release.yml
           identity="https://github.com/$repo/$workflow@refs/tags/$tag"
-          digest=116c7a1f9366caf8699a603fbb2e0950d593d2231c8b58d1b64499e8c144d5b5
-          package=creedspace-mcp-server-2.0.0.tgz
+          digest=7134b4b629d879aa2c899fa8acedfaa06214d5d97b20f6375b912193d4f202c8
+          package=creedspace-mcp-server-2.0.1.tgz
           test "$GITHUB_REPOSITORY" = "$repo"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor "$SOURCE" HEAD
@@ -67,7 +67,7 @@ jobs:
           gh release download "$tag" -R "$repo" -D signatures
           mv "signatures/$package" signatures/SHA256SUMS.txt signatures/release-manifest.json release/
           echo "$digest  release/$package" | sha256sum -c -
-          python3 -I scripts/ci/verify_mcp_release_assets.py verify --version 2.0.0 --source-sha "$SOURCE" \
+          python3 -I scripts/ci/verify_mcp_release_assets.py verify --version 2.0.1 --source-sha "$SOURCE" \
             --tag "$tag" --package-sha256 "$digest" --repository "$repo" --workflow-name 'MCP Server Release' \
             --workflow-identity "$identity" --run-id "$RUN"
           (cd release && sha256sum -c SHA256SUMS.txt)
@@ -81,13 +81,13 @@ jobs:
           gh attestation verify "release/$package" --repo "$repo" --source-digest "$SOURCE" \
             --source-ref "refs/tags/$tag" --cert-identity "$identity" --deny-self-hosted-runners
           python3 -I scripts/ci/verify_npm_registry_artifact.py --package @creedspace/mcp-server \
-            --version 2.0.0 --artifact "release/$package"
-          echo 'c847976e40090cdf6494ff5f7f93eb6a480ad5c703299071acda99d6f2989aaa  server.json' | sha256sum -c -
+            --version 2.0.1 --artifact "release/$package"
+          echo '970106fe1810535ae578023acf7331b9903bee2bf79a8980231955513cc5392d  server.json' | sha256sum -c -
           jq -e --slurpfile p distribution/package.json '
-            .name == $p[0].mcpName and .version == "2.0.0" and .version == $p[0].version and
+            .name == $p[0].mcpName and .version == "2.0.1" and .version == $p[0].version and
             (.packages | length) == 1 and .packages[0].identifier == $p[0].name and
             .packages[0].version == .version and .packages[0].registryType == "npm"' server.json
-          test "$(npm view @creedspace/mcp-server version --registry=https://registry.npmjs.org)" = 2.0.0
+          test "$(npm view @creedspace/mcp-server version --registry=https://registry.npmjs.org)" = 2.0.1
 
   publish:
     needs: verify
@@ -107,7 +107,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          echo 'c847976e40090cdf6494ff5f7f93eb6a480ad5c703299071acda99d6f2989aaa  server.json' | sha256sum -c -
+          echo '970106fe1810535ae578023acf7331b9903bee2bf79a8980231955513cc5392d  server.json' | sha256sum -c -
           curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/modelcontextprotocol/registry/releases/download/v1.8.45/mcp-publisher_linux_amd64.tar.gz -o publisher.tgz
           echo 'bc5788bfe84a5766eaed844a17116c12dc4ea1e90d840fa2fa723f7561d05a83  publisher.tgz' | sha256sum -c -
           tar xzf publisher.tgz mcp-publisher
@@ -118,7 +118,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq 'select(.protected == true) | .commit.sha')" = "$GITHUB_SHA"
-          test "$(curl -fsS https://registry.npmjs.org/@creedspace%2fmcp-server/latest | jq -er '.version')" = 2.0.0
+          test "$(curl -fsS https://registry.npmjs.org/@creedspace%2fmcp-server/latest | jq -er '.version')" = 2.0.1
       - name: Publish the approved listing
         run: |
           set -euo pipefail
