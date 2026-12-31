@@ -12,7 +12,7 @@ REPO = "https://github.com/Creed-Space/creedspace-mcp-server"
 TAG = "refs/tags/mcp-v2.0.1"
 PACKAGE = "@creedspace/mcp-server"
 NAME = "pkg:npm/%40creedspace/mcp-server@2.0.1"
-FINAL = "1111111111111111111111111111111111111111111111111111111111111111"
+FINAL = "7134b4b629d879aa2c899fa8acedfaa06214d5d97b20f6375b912193d4f202c8"
 PREDICATE = "https://slsa.dev/provenance/v1"
 
 

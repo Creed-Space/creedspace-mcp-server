@@ -154,7 +154,7 @@ jobs:
           set -euo pipefail
           python3 -I .github/release/build_distribution.py --output release
           packages=(release/creedspace-mcp-server-2.0.1.tgz)
-          echo '1111111111111111111111111111111111111111111111111111111111111111  release/creedspace-mcp-server-2.0.1.tgz' | sha256sum -c -
+          echo '7134b4b629d879aa2c899fa8acedfaa06214d5d97b20f6375b912193d4f202c8  release/creedspace-mcp-server-2.0.1.tgz' | sha256sum -c -
           SHA256="$(sha256sum "${packages[0]}" | cut -d' ' -f1)"
           printf '%s  %s\n' "$SHA256" "$(basename "${packages[0]}")" > release/SHA256SUMS.txt
           (cd release && sha256sum -c SHA256SUMS.txt)
@@ -212,7 +212,7 @@ jobs:
           VERSION: ${{ needs.build-and-test.outputs.version }}
         run: |
           set -euo pipefail
-          echo '1111111111111111111111111111111111111111111111111111111111111111  release/creedspace-mcp-server-2.0.1.tgz' | sha256sum -c -
+          echo '7134b4b629d879aa2c899fa8acedfaa06214d5d97b20f6375b912193d4f202c8  release/creedspace-mcp-server-2.0.1.tgz' | sha256sum -c -
           (cd release && sha256sum -c SHA256SUMS.txt)
           python3 - <<'PY'
           import json
@@ -510,7 +510,7 @@ jobs:
           VERSION: ${{ needs.build-and-test.outputs.version }}
         run: |
           set -euo pipefail
-          echo '1111111111111111111111111111111111111111111111111111111111111111  release/creedspace-mcp-server-2.0.1.tgz' | sha256sum -c -
+          echo '7134b4b629d879aa2c899fa8acedfaa06214d5d97b20f6375b912193d4f202c8  release/creedspace-mcp-server-2.0.1.tgz' | sha256sum -c -
           (cd release && sha256sum -c SHA256SUMS.txt)
           python3 - <<'PY'
           import json
@@ -569,7 +569,7 @@ jobs:
           WORKFLOW_IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/mcp-server-release.yml@${{ github.ref }}
         run: |
           set -euo pipefail
-          echo '1111111111111111111111111111111111111111111111111111111111111111  release/creedspace-mcp-server-2.0.1.tgz' | sha256sum -c -
+          echo '7134b4b629d879aa2c899fa8acedfaa06214d5d97b20f6375b912193d4f202c8  release/creedspace-mcp-server-2.0.1.tgz' | sha256sum -c -
           (cd release && sha256sum -c SHA256SUMS.txt)
           python3 - <<'PY'
           import json
@@ -627,7 +627,7 @@ jobs:
 
           test "$GITHUB_REF_PROTECTED" = true
           test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq 'select(.protected == true) | .commit.sha')" = "$SOURCE_SHA"
-          echo '1111111111111111111111111111111111111111111111111111111111111111  release/creedspace-mcp-server-2.0.1.tgz' | sha256sum -c -
+          echo '7134b4b629d879aa2c899fa8acedfaa06214d5d97b20f6375b912193d4f202c8  release/creedspace-mcp-server-2.0.1.tgz' | sha256sum -c -
           gh attestation verify release/creedspace-mcp-server-2.0.1.tgz \
             --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF" \
             --cert-identity "https://github.com/$GITHUB_WORKFLOW_REF" --deny-self-hosted-runners
@@ -709,7 +709,7 @@ jobs:
           WORKFLOW_IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/mcp-server-release.yml@${{ github.ref }}
         run: |
           set -euo pipefail
-          echo '1111111111111111111111111111111111111111111111111111111111111111  release/creedspace-mcp-server-2.0.1.tgz' | sha256sum -c -
+          echo '7134b4b629d879aa2c899fa8acedfaa06214d5d97b20f6375b912193d4f202c8  release/creedspace-mcp-server-2.0.1.tgz' | sha256sum -c -
           (cd release && sha256sum -c SHA256SUMS.txt)
           python3 - <<'PY'
           import json
@@ -802,7 +802,7 @@ jobs:
 
           test "$GITHUB_REF_PROTECTED" = true
           test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq 'select(.protected == true) | .commit.sha')" = "$SOURCE_SHA"
-          echo '1111111111111111111111111111111111111111111111111111111111111111  release/creedspace-mcp-server-2.0.1.tgz' | sha256sum -c -
+          echo '7134b4b629d879aa2c899fa8acedfaa06214d5d97b20f6375b912193d4f202c8  release/creedspace-mcp-server-2.0.1.tgz' | sha256sum -c -
           gh attestation verify release/creedspace-mcp-server-2.0.1.tgz \
             --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF" \
             --cert-identity "https://github.com/$GITHUB_WORKFLOW_REF" --deny-self-hosted-runners

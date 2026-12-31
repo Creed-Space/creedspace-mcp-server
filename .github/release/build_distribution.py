@@ -22,7 +22,7 @@ RAW = "4f59d0def0cd6adf5596a05d8f61c0021a6c97ad4bc65ba573ea501b88d83384"
 DOC = "node_modules/which/CHANGELOG.md"
 DOC_SHA = "89bc599ca0b3a119d711c62855b2e3619b734bf371ef55dcc049454313f9904e"
 INVENTORY = "7648b360feafe36f4b5f5a82863b62cb9c85c9acb4eed6a31bba262d991bfc78"
-FINAL = "1111111111111111111111111111111111111111111111111111111111111111"
+FINAL = "7134b4b629d879aa2c899fa8acedfaa06214d5d97b20f6375b912193d4f202c8"
 PINS = {"@modelcontextprotocol/sdk": "1.32.1", "commander": "12.1.0",
         "cors": "2.8.5", "express": "4.22.3", "express-rate-limit": "7.5.1", "zod": "4.6.7"}
 SERVER = {"name": "creedspace", "version": VERSION, "title": "Creed Space",
