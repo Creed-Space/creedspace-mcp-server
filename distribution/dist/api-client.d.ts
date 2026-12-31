@@ -23,6 +23,7 @@ export declare class CreedSpaceClient {
      * /api/v1/personas/list answers 401 to an API-key client, which broke every
      * persona-dependent tool.
      */
+    private getCatalogue;
     getPersonas(): Promise<Persona[]>;
     /** A legacy alias ("anchor") resolves to the persona it was renamed to. */
     getPersona(personaId: string): Promise<Persona>;
@@ -34,12 +35,12 @@ export declare class CreedSpaceClient {
     /**
      * Fetch a persona's UVC qualities (desired / disliked / never).
      *
-     * The backend serves them on the persona detail route as
-     * `suggested_qualities` (app_config/personas.py); `qualities` is accepted too
-     * so a future rename does not silently empty the list. Returns null only when
-     * the persona does not exist (404). A response without either field yields
-     * `{}` (no `qualities`), which callers must treat as "not verified", never as
-     * "no forbidden qualities".
+     * They come with the public catalogue as `suggested_qualities`
+     * (app_config/personas.py), because the persona detail route answers 401 to an
+     * API key; `qualities` is accepted too so a future rename does not silently
+     * empty the list. Returns null only when the catalogue has no such persona. An
+     * entry without either field yields `{}` (no `qualities`), which callers must
+     * treat as "not verified", never as "no forbidden qualities".
      */
     getUvcQualities(requestedPersonaId: string): Promise<{
         qualities?: UvcQualities;

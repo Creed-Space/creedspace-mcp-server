@@ -249,7 +249,7 @@ exports.CREEDSPACE_TOOLS = [
     },
     {
         name: 'attest_response',
-        description: 'Validate a response against the active creed to check for violations and ensure attestation',
+        description: 'Search a response for the words on the persona\'s never-list and for the creed hash. This is a word search, not a judgment: "pass" says only that none of the words occurs, and the status is "unverified" when the list is empty or holds anything but plain words',
         inputSchema: {
             type: 'object',
             properties: {

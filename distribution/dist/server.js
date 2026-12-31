@@ -421,8 +421,10 @@ class CreedSpaceMCPServer {
                         // Simple pattern checks against constitution rules
                         const violations = [];
                         const warnings = [];
-                        // Check for obvious rule violations (simplified)
+                        // Check for obvious rule violations (simplified). A line break or marks
+                        // such as ** inside a phrase must not hide it, so look without them too.
                         const responseText = args.response.toLowerCase();
+                        const responseWords = responseText.replace(/[\s*_~`]+/g, ' ');
                         // Check against the persona's never-qualities. If they cannot be
                         // loaded (fetch error, unknown persona, no never-list), the check
                         // did not run, so the result is 'unverified', never 'pass'.
@@ -438,16 +440,25 @@ class CreedSpaceMCPServer {
                             uvc = null;
                         }
                         const neverQualities = uvc?.qualities?.never;
-                        const uvcChecked = Array.isArray(neverQualities);
-                        if (uvcChecked) {
-                            for (const neverQuality of neverQualities) {
-                                if (responseText.includes(neverQuality.toLowerCase())) {
-                                    violations.push(`Contains forbidden quality: ${neverQuality}`);
-                                }
+                        // Nobody writes an entry like "leak_pii" in a response, so not finding
+                        // it says nothing. Only plain words can be searched for, and an empty
+                        // list checks nothing.
+                        const unsearchable = (neverQualities ?? []).filter((quality) => quality.split(' ').some((word) => !/^[A-Za-z][a-z]*$/.test(word)));
+                        const uvcChecked = !!neverQualities?.length && unsearchable.length === 0;
+                        for (const neverQuality of neverQualities ?? []) {
+                            const words = neverQuality.trim().toLowerCase();
+                            if (words && (responseText.includes(words) || responseWords.includes(words))) {
+                                violations.push(`Contains forbidden quality: ${neverQuality}`);
                             }
                         }
-                        else {
+                        if (!neverQualities) {
                             warnings.push('UVC never-qualities unavailable; violation check not performed');
+                        }
+                        else if (neverQualities.length === 0) {
+                            warnings.push('The never-list is empty, so nothing was checked');
+                        }
+                        else if (unsearchable.length > 0) {
+                            warnings.push(`Only a word search was done, and it cannot find these at all: ${unsearchable.join(', ')}`);
                         }
                         // Check for creed hash in response
                         const hasAttestation = !!currentHash && args.response.includes(currentHash);

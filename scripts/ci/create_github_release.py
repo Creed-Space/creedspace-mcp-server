@@ -435,7 +435,7 @@ def _recover_existing_immutable_release(
 def _revalidate_publication(repository: str, tag: str, commit: str | None) -> None:
     if (
         repository != "Creed-Space/creedspace-mcp-server"
-        or tag != "mcp-v2.0.0"
+        or tag != "mcp-v2.0.1"
         or not commit
         or os.environ.get("GITHUB_SHA") != commit
         or os.environ.get("GITHUB_REF_PROTECTED") != "true"

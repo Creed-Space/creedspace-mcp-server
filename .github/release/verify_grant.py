@@ -13,7 +13,7 @@ import time
 from urllib.parse import quote
 
 REPO = "Creed-Space/creedspace-mcp-server"
-TAG = "mcp-v2.0.0"
+TAG = "mcp-v2.0.1"
 REF = f"refs/tags/{TAG}"
 WORKFLOW = f"{REPO}/.github/workflows/mcp-server-release.yml@{REF}"
 SIGNER_SHA256 = "d18d904a741f8788ae39efdf1b3a806e4080c6f27ce772471678dfc28180109b"
@@ -22,10 +22,10 @@ STAGES = ("authority", "npm", "release")
 FIXED = {
     "schema": 1,
     "source_id": 1005162736,
-    "source_sha": "f64d1a75c581ebd56bf8f109b56b09853faef944",
+    "source_sha": "7ef376f2bea9f3a2327f58d1637ac0606a5a4e55",
     "target_id": 1287722140,
     "tag": TAG,
-    "package_sha256": "116c7a1f9366caf8699a603fbb2e0950d593d2231c8b58d1b64499e8c144d5b5",
+    "package_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
 }
 
 

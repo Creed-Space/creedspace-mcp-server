@@ -181,12 +181,13 @@ class CreedSpaceClient {
      * /api/v1/personas/list answers 401 to an API-key client, which broke every
      * persona-dependent tool.
      */
-    async getPersonas() {
+    async getCatalogue() {
         const data = await this.fetchWithCache('/api/v1/widget/personas');
         const list = Array.isArray(data) ? data : (data?.personas ?? []);
-        return list
-            .filter((p) => typeof p?.id === 'string')
-            .map((p) => ({
+        return list.filter((p) => typeof p?.id === 'string');
+    }
+    async getPersonas() {
+        return (await this.getCatalogue()).map((p) => ({
             id: p.id,
             name: p.name ?? p.id,
             icon: p.icon ?? '',
@@ -315,18 +316,21 @@ class CreedSpaceClient {
     /**
      * Fetch a persona's UVC qualities (desired / disliked / never).
      *
-     * The backend serves them on the persona detail route as
-     * `suggested_qualities` (app_config/personas.py); `qualities` is accepted too
-     * so a future rename does not silently empty the list. Returns null only when
-     * the persona does not exist (404). A response without either field yields
-     * `{}` (no `qualities`), which callers must treat as "not verified", never as
-     * "no forbidden qualities".
+     * They come with the public catalogue as `suggested_qualities`
+     * (app_config/personas.py), because the persona detail route answers 401 to an
+     * API key; `qualities` is accepted too so a future rename does not silently
+     * empty the list. Returns null only when the catalogue has no such persona. An
+     * entry without either field yields `{}` (no `qualities`), which callers must
+     * treat as "not verified", never as "no forbidden qualities".
      */
     async getUvcQualities(requestedPersonaId) {
         const personaId = (0, tools_js_1.canonicalPersonaId)(requestedPersonaId);
         try {
-            const data = await this.fetchWithCache(`/api/v1/personas/${encodeURIComponent(personaId)}`);
-            const raw = data?.qualities ?? data?.suggested_qualities;
+            const persona = (await this.getCatalogue()).find((p) => p.id === personaId);
+            if (!persona) {
+                return null;
+            }
+            const raw = persona.qualities ?? persona.suggested_qualities;
             if (!raw || typeof raw !== 'object') {
                 return {};
             }
@@ -345,10 +349,6 @@ class CreedSpaceClient {
                 error: error instanceof Error ? error.message : String(error),
                 timestamp: new Date().toISOString(),
             });
-            // Return null only for 404 (unknown persona); re-throw everything else
-            if (error instanceof Error && error.message.includes('404')) {
-                return null; // Expected: persona not found
-            }
             // For unexpected errors, preserve the error chain
             if (error instanceof Error) {
                 const enhancedError = new Error(`Failed to fetch UVC qualities for persona ${personaId}: ${error.message}`);
@@ -370,9 +370,9 @@ class CreedSpaceClient {
             merged.mergedContent,
             '',
         ];
-        // Add UVC qualities if available. A failed lookup (e.g. the session-gated
-        // persona detail route refusing an API key) must not take the whole
-        // constitution prompt down with it; say plainly that they are missing.
+        // Add UVC qualities if available. A lookup that fails or finds none must not
+        // take the whole constitution prompt down with it; say plainly that they are
+        // missing.
         let uvc = null;
         try {
             uvc = await this.getUvcQualities(personaId);
@@ -382,7 +382,6 @@ class CreedSpaceClient {
                 personaId,
                 error: error instanceof Error ? error.message : String(error),
             });
-            parts.push('# Value Alignment', 'Persona qualities unavailable; not applied.', '');
         }
         if (uvc?.qualities) {
             parts.push('# Value Alignment');
@@ -396,6 +395,9 @@ class CreedSpaceClient {
                 parts.push(`Never: ${uvc.qualities.never.join(', ')}`);
             }
             parts.push('');
+        }
+        else {
+            parts.push('# Value Alignment', 'Persona qualities unavailable; not applied.', '');
         }
         return parts.join('\n');
     }

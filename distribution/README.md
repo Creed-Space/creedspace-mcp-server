@@ -26,11 +26,11 @@ This distribution contains the compiled client, its type definitions and locked 
 
 ## Quick Start
 
-These instructions target 2.0.0. Check `npm view @creedspace/mcp-server@2.0.0 version` first. If the registry does not return `2.0.0`, wait for publication before using the pinned commands. The directory listing can update separately.
+These instructions target 2.0.1. Check `npm view @creedspace/mcp-server@2.0.1 version` first. If the registry does not return `2.0.1`, wait for publication before using the pinned commands. The directory listing can update separately.
 
 ```bash
 # Install the exact reviewed release without lifecycle scripts
-npm install --global --ignore-scripts --save-exact @creedspace/mcp-server@2.0.0
+npm install --global --ignore-scripts --save-exact @creedspace/mcp-server@2.0.1
 
 # STDIO transport (Claude Desktop, OpenAI Codex)
 creedspace-mcp --persona ambassador
@@ -46,7 +46,7 @@ creedspace-mcp test
 
 Creed Space provides AI safety guardrails as personas built from written constitutions. Each persona supplies rules an MCP-connected assistant can retrieve and check against, steering it toward defined ethical boundaries. Adherence depends on the client model and on whether your client acts on the decisions.
 
-- 🛡️ **Lets the assistant check a draft response** against the active persona's "never" list (`attest_response`, a keyword check) whenever it calls the tool
+- 🛡️ **Lets the assistant check a draft response** against the active persona's "never" list (`attest_response`, a word search) whenever it calls the tool. Entries that a word search can't find are named, and the result is then `unverified`
 - 🎯 **Supplies the active persona's rules** (constitution, anchor and a policy decision via `adjudicate`) for the assistant to apply
 - 🚀 **Works with any MCP-compatible client** over stdio or HTTP
 
@@ -69,21 +69,21 @@ Creed Space provides AI safety guardrails as personas built from written constit
 ### Option 1: Reviewed Global Installation (Recommended)
 
 ```bash
-npm install --global --ignore-scripts --save-exact @creedspace/mcp-server@2.0.0
+npm install --global --ignore-scripts --save-exact @creedspace/mcp-server@2.0.1
 creedspace-mcp --persona ambassador
 ```
 
 ### Option 2: Global Installation
 
 ```bash
-npm install --global --ignore-scripts --save-exact @creedspace/mcp-server@2.0.0
+npm install --global --ignore-scripts --save-exact @creedspace/mcp-server@2.0.1
 creedspace-mcp --persona ambassador
 ```
 
 ### Option 3: Project Dependency
 
 ```bash
-npm install --ignore-scripts --save-exact @creedspace/mcp-server@2.0.0
+npm install --ignore-scripts --save-exact @creedspace/mcp-server@2.0.1
 ```
 
 ## Claude Desktop Integration
@@ -181,7 +181,7 @@ The server provides 14 tools to MCP clients:
 **Runtime guardrails**
 
 - `adjudicate` - Get a policy decision kernel for a request
-- `attest_response` - Validate a response against the active creed
+- `attest_response` - Search a response for the words on the persona's never-list and for the creed hash
 - `get_anchor` - Get a compact non-negotiable-rules anchor
 - `heartbeat` - Periodic re-anchoring to reduce context drift
 - `clear_cache` - Clear the local cache

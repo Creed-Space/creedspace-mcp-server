@@ -85,7 +85,7 @@ class LockTests(unittest.TestCase):
                     builder.validate_lock(self.pkg, self.lock)
 
     def test_manifest_drift(self):
-        for name, value in [("scripts", {"install": "unexpected"}), ("version", "2.0.1"),
+        for name, value in [("scripts", {"install": "unexpected"}), ("version", "2.0.2"),
                             ("repository", {}), ("bundleDependencies", []),
                             ("dependencies", {**builder.PINS, "zod": "^4.6.7"})]:
             with self.subTest(field=name), patch.dict(self.pkg, {name: value}):
