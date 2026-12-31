@@ -14,7 +14,7 @@ const types_js_1 = require("@modelcontextprotocol/sdk/types.js");
 // Bump this when constitution format or rules change
 exports.CREED_VERSION = '2.1.4';
 // MCP server package version (should match package.json)
-exports.MCP_SERVER_VERSION = '2.0.0';
+exports.MCP_SERVER_VERSION = '2.0.1';
 // MCP protocol revision (a date, e.g. '2025-06-18'): the latest one the SDK
 // this server is built on speaks. '0.3.0' was not an MCP revision.
 exports.MCP_PROTOCOL_VERSION = types_js_1.LATEST_PROTOCOL_VERSION;

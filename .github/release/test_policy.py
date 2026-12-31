@@ -32,7 +32,7 @@ class ReleasePolicy(unittest.TestCase):
         self.assertNotIn("workflow_dispatch", FLOW)
         self.assertNotIn("secrets.NPM_TOKEN", FLOW)
         self.assertFalse((ROOT/".github/workflows/publish.yml").exists())
-        self.assertIn('      - "mcp-v2.0.0"', FLOW)
+        self.assertIn('      - "mcp-v2.0.1"', FLOW)
         self.assertEqual(FLOW.count("npm publish "), 1)
         self.assertIn("--ignore-scripts --access public --provenance", FLOW)
         self.assertIn("test \"$GITHUB_REF_PROTECTED\" = true", FLOW)
@@ -94,7 +94,7 @@ class ReleasePolicy(unittest.TestCase):
     def report(self, stmt):
         claim = {"predicateType":p.PREDICATE,"bundle":{"dsseEnvelope":{
             "payload":base64.b64encode(json.dumps(stmt).encode()).decode()}}}
-        return {"invalid":[],"missing":[],"verified":[{"name":p.PACKAGE,"version":"2.0.0",
+        return {"invalid":[],"missing":[],"verified":[{"name":p.PACKAGE,"version":"2.0.1",
                                                      "attestationBundles":[claim]}]}
 
     def test_exact_or_previous_attempt(self):

@@ -5,7 +5,7 @@
  * used across the MCP server. Import from here to ensure consistency.
  */
 export declare const CREED_VERSION = "2.1.4";
-export declare const MCP_SERVER_VERSION = "2.0.0";
+export declare const MCP_SERVER_VERSION = "2.0.1";
 export declare const MCP_PROTOCOL_VERSION: string;
 export declare const SCHEMA_VERSION = 1;
 /**

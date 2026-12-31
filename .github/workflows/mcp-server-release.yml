@@ -3,7 +3,7 @@ name: MCP Server Release
 on:
   push:
     tags:
-      - "mcp-v2.0.0"
+      - "mcp-v2.0.1"
 
 permissions: {}
 
@@ -45,7 +45,7 @@ jobs:
           set -euo pipefail
           test "$GITHUB_REPOSITORY_ID" = 1287722140
           test "$GITHUB_REPOSITORY" = Creed-Space/creedspace-mcp-server
-          test "$GITHUB_REF" = refs/tags/mcp-v2.0.0
+          test "$GITHUB_REF" = refs/tags/mcp-v2.0.1
           test "$GITHUB_REF_PROTECTED" = true
           test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq 'select(.protected == true) | .commit.sha')" = "$SOURCE_SHA"
           python3 -I .github/release/verify_grant.py --stage authority
@@ -141,7 +141,7 @@ jobs:
             exit 1
           fi
 
-          test "$TAG_NAME" = mcp-v2.0.0
+          test "$TAG_NAME" = mcp-v2.0.1
           printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Build and exercise the reviewed distribution
@@ -153,8 +153,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I .github/release/build_distribution.py --output release
-          packages=(release/creedspace-mcp-server-2.0.0.tgz)
-          echo '116c7a1f9366caf8699a603fbb2e0950d593d2231c8b58d1b64499e8c144d5b5  release/creedspace-mcp-server-2.0.0.tgz' | sha256sum -c -
+          packages=(release/creedspace-mcp-server-2.0.1.tgz)
+          echo '7134b4b629d879aa2c899fa8acedfaa06214d5d97b20f6375b912193d4f202c8  release/creedspace-mcp-server-2.0.1.tgz' | sha256sum -c -
           SHA256="$(sha256sum "${packages[0]}" | cut -d' ' -f1)"
           printf '%s  %s\n' "$SHA256" "$(basename "${packages[0]}")" > release/SHA256SUMS.txt
           (cd release && sha256sum -c SHA256SUMS.txt)
@@ -212,7 +212,7 @@ jobs:
           VERSION: ${{ needs.build-and-test.outputs.version }}
         run: |
           set -euo pipefail
-          echo '116c7a1f9366caf8699a603fbb2e0950d593d2231c8b58d1b64499e8c144d5b5  release/creedspace-mcp-server-2.0.0.tgz' | sha256sum -c -
+          echo '7134b4b629d879aa2c899fa8acedfaa06214d5d97b20f6375b912193d4f202c8  release/creedspace-mcp-server-2.0.1.tgz' | sha256sum -c -
           (cd release && sha256sum -c SHA256SUMS.txt)
           python3 - <<'PY'
           import json
@@ -510,7 +510,7 @@ jobs:
           VERSION: ${{ needs.build-and-test.outputs.version }}
         run: |
           set -euo pipefail
-          echo '116c7a1f9366caf8699a603fbb2e0950d593d2231c8b58d1b64499e8c144d5b5  release/creedspace-mcp-server-2.0.0.tgz' | sha256sum -c -
+          echo '7134b4b629d879aa2c899fa8acedfaa06214d5d97b20f6375b912193d4f202c8  release/creedspace-mcp-server-2.0.1.tgz' | sha256sum -c -
           (cd release && sha256sum -c SHA256SUMS.txt)
           python3 - <<'PY'
           import json
@@ -569,7 +569,7 @@ jobs:
           WORKFLOW_IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/mcp-server-release.yml@${{ github.ref }}
         run: |
           set -euo pipefail
-          echo '116c7a1f9366caf8699a603fbb2e0950d593d2231c8b58d1b64499e8c144d5b5  release/creedspace-mcp-server-2.0.0.tgz' | sha256sum -c -
+          echo '7134b4b629d879aa2c899fa8acedfaa06214d5d97b20f6375b912193d4f202c8  release/creedspace-mcp-server-2.0.1.tgz' | sha256sum -c -
           (cd release && sha256sum -c SHA256SUMS.txt)
           python3 - <<'PY'
           import json
@@ -627,8 +627,8 @@ jobs:
 
           test "$GITHUB_REF_PROTECTED" = true
           test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq 'select(.protected == true) | .commit.sha')" = "$SOURCE_SHA"
-          echo '116c7a1f9366caf8699a603fbb2e0950d593d2231c8b58d1b64499e8c144d5b5  release/creedspace-mcp-server-2.0.0.tgz' | sha256sum -c -
-          gh attestation verify release/creedspace-mcp-server-2.0.0.tgz \
+          echo '7134b4b629d879aa2c899fa8acedfaa06214d5d97b20f6375b912193d4f202c8  release/creedspace-mcp-server-2.0.1.tgz' | sha256sum -c -
+          gh attestation verify release/creedspace-mcp-server-2.0.1.tgz \
             --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF" \
             --cert-identity "https://github.com/$GITHUB_WORKFLOW_REF" --deny-self-hosted-runners
           python3 -I scripts/ci/verify_live_github_tag.py \
@@ -643,7 +643,7 @@ jobs:
           test "$PUBLISH_NEEDED" = true
           unset NODE_AUTH_TOKEN NPM_TOKEN
           cd "$RUNNER_TEMP"
-          npm publish "$GITHUB_WORKSPACE/release/creedspace-mcp-server-2.0.0.tgz" --ignore-scripts --access public --provenance --registry=https://registry.npmjs.org
+          npm publish "$GITHUB_WORKSPACE/release/creedspace-mcp-server-2.0.1.tgz" --ignore-scripts --access public --provenance --registry=https://registry.npmjs.org
 
       - name: Read back the exact published registry artifact
         env:
@@ -709,7 +709,7 @@ jobs:
           WORKFLOW_IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/mcp-server-release.yml@${{ github.ref }}
         run: |
           set -euo pipefail
-          echo '116c7a1f9366caf8699a603fbb2e0950d593d2231c8b58d1b64499e8c144d5b5  release/creedspace-mcp-server-2.0.0.tgz' | sha256sum -c -
+          echo '7134b4b629d879aa2c899fa8acedfaa06214d5d97b20f6375b912193d4f202c8  release/creedspace-mcp-server-2.0.1.tgz' | sha256sum -c -
           (cd release && sha256sum -c SHA256SUMS.txt)
           python3 - <<'PY'
           import json
@@ -802,8 +802,8 @@ jobs:
 
           test "$GITHUB_REF_PROTECTED" = true
           test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq 'select(.protected == true) | .commit.sha')" = "$SOURCE_SHA"
-          echo '116c7a1f9366caf8699a603fbb2e0950d593d2231c8b58d1b64499e8c144d5b5  release/creedspace-mcp-server-2.0.0.tgz' | sha256sum -c -
-          gh attestation verify release/creedspace-mcp-server-2.0.0.tgz \
+          echo '7134b4b629d879aa2c899fa8acedfaa06214d5d97b20f6375b912193d4f202c8  release/creedspace-mcp-server-2.0.1.tgz' | sha256sum -c -
+          gh attestation verify release/creedspace-mcp-server-2.0.1.tgz \
             --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF" \
             --cert-identity "https://github.com/$GITHUB_WORKFLOW_REF" --deny-self-hosted-runners
           python3 -I scripts/ci/verify_live_github_tag.py \

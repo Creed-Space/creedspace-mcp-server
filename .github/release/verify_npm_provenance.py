@@ -9,10 +9,10 @@ import subprocess
 import tempfile
 
 REPO = "https://github.com/Creed-Space/creedspace-mcp-server"
-TAG = "refs/tags/mcp-v2.0.0"
+TAG = "refs/tags/mcp-v2.0.1"
 PACKAGE = "@creedspace/mcp-server"
-NAME = "pkg:npm/%40creedspace/mcp-server@2.0.0"
-FINAL = "116c7a1f9366caf8699a603fbb2e0950d593d2231c8b58d1b64499e8c144d5b5"
+NAME = "pkg:npm/%40creedspace/mcp-server@2.0.1"
+FINAL = "7134b4b629d879aa2c899fa8acedfaa06214d5d97b20f6375b912193d4f202c8"
 PREDICATE = "https://slsa.dev/provenance/v1"
 
 
@@ -23,7 +23,7 @@ def check(condition):
 
 def validate(report, digest, sha, run, attempt):
     check(not report["invalid"] and not report["missing"])
-    match, = [r for r in report["verified"] if r["name"] == PACKAGE and r["version"] == "2.0.0"]
+    match, = [r for r in report["verified"] if r["name"] == PACKAGE and r["version"] == "2.0.1"]
     att, = [r for r in match["attestationBundles"] if r["predicateType"] == PREDICATE]
     # npm audit signatures already verified the DSSE envelope, registry signature and trust roots.
     statement = json.loads(base64.b64decode(att["bundle"]["dsseEnvelope"]["payload"], validate=True))
@@ -44,7 +44,7 @@ def validate(report, digest, sha, run, attempt):
 
 
 def main():
-    data = Path("release/creedspace-mcp-server-2.0.0.tgz").read_bytes()
+    data = Path("release/creedspace-mcp-server-2.0.1.tgz").read_bytes()
     check(hashlib.sha256(data).hexdigest() == FINAL)
     with tempfile.TemporaryDirectory() as folder:
         env = {"PATH": os.environ["PATH"], "HOME": folder, "npm_config_registry": "https://registry.npmjs.org/",
@@ -53,7 +53,7 @@ def main():
             return subprocess.check_output(["npm", *args], cwd=folder, env=env, timeout=240)
         check(npm("--version").strip() == b"11.16.0")
         Path(folder, "package.json").write_text('{"name":"verify-install","version":"0.0.0","private":true}')
-        npm("install", "--ignore-scripts", "--no-fund", "--no-audit", "--save-exact", PACKAGE+"@2.0.0")
+        npm("install", "--ignore-scripts", "--no-fund", "--no-audit", "--save-exact", PACKAGE+"@2.0.1")
         lock = json.loads(Path(folder, "package-lock.json").read_bytes())
         digest = hashlib.sha512(data)
         check(lock["packages"]["node_modules/"+PACKAGE]["integrity"] ==
